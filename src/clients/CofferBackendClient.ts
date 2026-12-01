@@ -52,6 +52,12 @@ export interface PriceMap {
 export interface SwapRouteEntry {
   poolAddress: string;
   poolName: string;
+  /**
+   * LP token ticker of the pool (`lpToken.symbol`); null when the pool has
+   * none yet. Backend with LP metadata (December 2026); absent on older
+   * backends — read a missing key as null.
+   */
+  poolSymbol?: string | null;
   amountIn: string;
   /** Raw expected output for this leg — NET of the v5 sell-off surge fee
    *  (what the user actually receives). */
@@ -218,6 +224,11 @@ export interface CampaignPrizeTier {
 export interface CampaignPoolRef {
   address: string;
   name: string;
+  /**
+   * LP token ticker of the pool; null when the pool has none yet. Backend
+   * with LP metadata (December 2026); absent on older backends.
+   */
+  symbol?: string | null;
 }
 
 /**
@@ -482,6 +493,17 @@ export interface AdminPoolEntry {
    * as official (same backend as `imageUrl`; absent on older backends).
    */
   additionalUrl?: string | null;
+  /**
+   * The pool's identity as its LP token (see `LpTokenView`): name, ticker,
+   * description, image and link, with the metadata JSON URL. null when the
+   * pool has no LP metadata yet. `poolName`, `description`, `imageUrl` and
+   * `additionalUrl` stay as mirrors of `name`, `description`, `image` and
+   * `website`. Backend with LP metadata (December 2026); absent on older
+   * backends.
+   */
+  lpToken?: LpTokenView | null;
+  /** LP token ticker (`lpToken.symbol`); null when the pool has none yet. Same backend as `lpToken`. */
+  lpSymbol?: string | null;
   tvlUsd: number;
   apy: number;
   /**
@@ -516,12 +538,22 @@ export interface UpdatePoolSettingsBody {
   /**
    * Short description: up to 280 characters, counted after the backend's
    * trim (as sent on backends before November 2026); "" clears it.
+   *
+   * @deprecated Use `updateLpDescription` (or `updateLpMetadata`): the
+   * description is a field of the LP token metadata since the backend with
+   * LP metadata (December 2026). This field keeps working there and writes
+   * the same value.
    */
   description?: string;
   /**
    * One additional link (X account, site, …): an absolute `https://` URL of
    * at most 200 characters; "" clears it (backend with pool images,
    * November 2026; ignored by older backends).
+   *
+   * @deprecated Use `updateLpWebsite` (or `updateLpMetadata`): the link is
+   * the LP token metadata's `website` since the backend with LP metadata
+   * (December 2026). This field keeps working there and writes the same
+   * value.
    */
   additionalUrl?: string;
 }
@@ -529,14 +561,25 @@ export interface UpdatePoolSettingsBody {
 /**
  * Body of `createPool` (pool registration). Everything on-chain (fees,
  * admins, tokens, balances) is read from chain state by the backend; the
- * registrant wallet comes from the JWT. The pool image is not part of it —
- * call `uploadPoolImage` right after the registration succeeded.
+ * registrant wallet comes from the JWT. The pool image is not part of it.
+ * On a backend with LP metadata (December 2026) the pool's name, ticker,
+ * description, link and image come from the LP metadata draft
+ * (`createLpMetadataDraft`, before the transaction) and the LP mint; the
+ * draft's description, link and image win over the ones in this body.
+ * Without a draft, call `uploadLpImage` (`uploadPoolImage` on older
+ * backends) right after the registration succeeded.
  */
 export interface CreatePoolBody {
   /** On-chain pool address (PDA). */
   poolAddress: string;
-  /** 1–12 English letters and digits. */
-  poolName: string;
+  /**
+   * 1–12 English letters and digits. Optional on a backend with LP metadata
+   * (December 2026): a pool whose LP mint carries on-chain metadata (every
+   * pool created since v6.1) takes the name from the mint. A pool without
+   * it takes this one, or the first 8 characters of its address when it is
+   * absent. Older backends require it.
+   */
+  poolName?: string;
   /**
    * Mint of the base asset (one of the pool tokens), shown first; absent or
    * "" = none. Any other value is a 400 (backends before November 2026:
@@ -579,6 +622,142 @@ export interface RenamePoolResponse {
   name: string;
   updated: true;
 }
+
+// ── LP token metadata types (backend with LP metadata, December 2026) ──
+
+/**
+ * The pool's public identity as its LP token — `lpToken` on pool objects
+ * and `AdminPoolEntry`. The backend keeps it and serves it as a Metaplex
+ * fungible-token JSON at `uri`; wallets and explorers read that JSON only
+ * when the LP mint's on-chain `uri` is the same (`usedByWallets`).
+ */
+export interface LpTokenView {
+  /** LP mint (base58). */
+  mint: string;
+  /**
+   * The backend's metadata JSON of this LP mint:
+   * `<backend public URL>/lp/<mint>.json`. Served forever — a pool created
+   * through Coffer carries it on chain.
+   */
+  uri: string;
+  /**
+   * The `uri` in the LP mint's on-chain metadata; null when the mint
+   * carries none (a classic SPL Token LP mint of a pool created before
+   * v6.1).
+   */
+  onchainUri: string | null;
+  /**
+   * `onchainUri === uri`: wallets and explorers read this JSON (image,
+   * description, link). false: the fields show in Coffer only.
+   */
+  usedByWallets: boolean;
+  /**
+   * Name and symbol are fixed in the LP mint's on-chain metadata (which
+   * nobody can change): editing them is a 409 `lp_name_locked`. Description,
+   * link and image stay editable.
+   */
+  nameLocked: boolean;
+  /** LP token name — the pool name (`poolName` mirrors it). */
+  name: string;
+  /** LP token ticker: 1–10 of `[A-Za-z0-9._-]`. */
+  symbol: string;
+  /** null = none (the JSON then carries a generic line; `description` mirrors it). */
+  description: string | null;
+  /**
+   * Public URL of the image the pool admin uploaded; null = none — compose
+   * the picture from the token icons. Opaque: never build or parse it
+   * (`imageUrl` mirrors it).
+   */
+  image: string | null;
+  /**
+   * One https link of the admin's choice (`additionalUrl` mirrors it).
+   * User-supplied and not moderated — render it as an external link, never
+   * as official.
+   */
+  website: string | null;
+}
+
+/**
+ * Answer of the LP metadata routes (`createLpMetadataDraft`,
+ * `getLpMetadata`, the `updateLp*` methods, `uploadLpImage`,
+ * `removeLpImage`): the `LpTokenView` fields (with the mint as `lpMint`)
+ * plus the JSON document as served.
+ */
+export interface LpMetadataView extends Omit<LpTokenView, "mint"> {
+  poolAddress: string;
+  /** LP mint (base58) — `LpTokenView.mint`. */
+  lpMint: string;
+  /**
+   * `draft`: saved before the pool exists, not public — its JSON and image
+   * are served once the chain shows the pool with the draft's wallet as
+   * admin (the first fetch of `uri`, registration, or the backend's sweep
+   * every 10 minutes), and then it is `active`; dropped when no pool came
+   * of it within 2 hours of its creation. `active`: the pool's metadata.
+   */
+  status: "draft" | "active";
+  /** The Metaplex fungible-token JSON served at `uri` (name, symbol, description, image, external_url, …). */
+  document: Record<string, unknown>;
+}
+
+/** Body of `createLpMetadataDraft`. */
+export interface LpMetadataDraftBody {
+  /**
+   * Address of the pool about to be created, derived locally:
+   * `derivePoolPda(programId, config, poolId)` with the `poolId` that goes
+   * into the transaction.
+   */
+  poolAddress: string;
+  /**
+   * LP token name: the on-chain rule (`isValidLpName`: 1–32 bytes of
+   * printable UTF-8, no leading or trailing whitespace) and the backend's
+   * character set of the description; no `://` or `www.`.
+   */
+  name: string;
+  /**
+   * LP token ticker: 1–10 of `[A-Za-z0-9._-]` (`isValidLpSymbol`); not a
+   * reserved ticker and not one of another pool, letter case ignored.
+   */
+  symbol: string;
+  /**
+   * Up to 280 characters after the backend's trim, the character set of
+   * `UpdatePoolSettingsBody.description`; no links (`://`, `www.`).
+   */
+  description?: string;
+  /** One https link, the rule of `UpdatePoolSettingsBody.additionalUrl`. */
+  website?: string;
+  /**
+   * Base64, bare or as a `data:image/...;base64,` URL: PNG, JPEG or WebP,
+   * at most 512 KB decoded — the contract of `uploadLpImage`.
+   */
+  image?: string;
+}
+
+/**
+ * Body of `updateLpMetadata`. Absent = unchanged; `""` or `null` clears
+ * `description` / `website`. `name` and `symbol` follow the rules of
+ * `LpMetadataDraftBody` and are a 409 `lp_name_locked` when
+ * `LpTokenView.nameLocked`.
+ */
+export interface LpMetadataPatch {
+  name?: string;
+  symbol?: string;
+  description?: string | null;
+  website?: string | null;
+}
+
+/**
+ * `code` of a failed LP metadata call (in `error.cause.code`; the whole
+ * JSON body in `error.cause.body`).
+ */
+export type LpMetadataErrorCode =
+  | "lp_metadata_exists" // 409: the pool is registered already or has metadata
+  | "lp_draft_owned" // 409: another wallet's draft for this pool
+  | "lp_symbol_taken" // 409: another pool has this ticker (letter case ignored)
+  | "lp_symbol_reserved" // 409: reserved ticker (majors, stablecoins, LSTs, Coffer, tokens of our pools)
+  | "lp_name_locked" // 409: name / symbol are fixed on chain
+  | "lp_metadata_unavailable" // 422: this backend does not run v6.1
+  | "lp_metadata_not_ready" // 503: the backend's program check is still running — send again in a few seconds
+  | "lp_metadata_misconfigured"; // 503: the backend's public URL is not https (a misconfigured stand)
 
 // ── Referral types ──
 
@@ -804,6 +983,11 @@ export interface PortfolioHistoryResponse {
 export interface PortfolioPoolEntry {
   poolAddress: string;
   poolName: string;
+  /**
+   * LP token ticker of the pool; null when the pool has none yet. Backend
+   * with LP metadata (December 2026); absent on older backends.
+   */
+  poolSymbol?: string | null;
   tokens: Array<{ symbol: string; mint: string }>;
   value: number;
   feesEarned: number;
@@ -936,7 +1120,15 @@ export interface PortfolioChartEvent {
   /** Unix seconds — the exact moment of the transaction. */
   t: number;
   type: PortfolioChartEventType;
-  pool: { address: string; name: string };
+  pool: {
+    address: string;
+    name: string;
+    /**
+     * LP token ticker of the pool; null when the pool has none yet. Backend
+     * with LP metadata (December 2026); absent on older backends.
+     */
+    symbol?: string | null;
+  };
   /**
    * Signed like the activity feed: + for added / zap / received, − for
    * removed / sent. Deposits and withdrawals carry the indexed transaction's
@@ -999,6 +1191,11 @@ export interface PortfolioActivityItem {
     address: string;
     name: string;
     /**
+     * LP token ticker of the pool; null when the pool has none yet. Backend
+     * with LP metadata (December 2026); absent on older backends.
+     */
+    symbol?: string | null;
+    /**
      * Pool image set by the pool admin; null → compose one from the token
      * logos (backend with pool images, November 2026; absent on older
      * backends — read a missing key as null).
@@ -1058,6 +1255,11 @@ export interface PortfolioHoldingItem {
     pools: Array<{
       poolAddress: string;
       poolName: string;
+      /**
+       * LP token ticker of the pool; null when the pool has none yet.
+       * Backend with LP metadata (December 2026); absent on older backends.
+       */
+      poolSymbol?: string | null;
       amount: number;
       pct: number;
     }>;
@@ -1082,6 +1284,11 @@ export interface PortfolioPositionItem {
   pool: {
     address: string;
     name: string;
+    /**
+     * LP token ticker of the pool; null when the pool has none yet. Backend
+     * with LP metadata (December 2026); absent on older backends.
+     */
+    symbol?: string | null;
     /**
      * Pool image set by the pool admin; null → compose one from the token
      * logos (backend with pool images, November 2026; absent on older
@@ -1200,6 +1407,11 @@ export interface PoolBoostSnapshot {
 export interface PublicBoostPool {
   poolAddress: string;
   poolName: string;
+  /**
+   * LP token ticker of the pool; null when the pool has none yet. Backend
+   * with LP metadata (December 2026); absent on older backends.
+   */
+  poolSymbol?: string | null;
   imageUrl: string | null;
   bptMint: string | null;
   tvlUsd: number | null;
@@ -1291,6 +1503,12 @@ export interface WalletBoostRewards {
   poolAddress: string;
   /** null once the boost left Pool.boost (7 days after its end). */
   poolName: string | null;
+  /**
+   * LP token ticker of the pool; null when `poolName` is, or when the pool
+   * has none yet. Backend with LP metadata (December 2026); absent on older
+   * backends.
+   */
+  poolSymbol?: string | null;
   campaignId: number;
   campaign: string;
   rewardMint: string;
@@ -1776,8 +1994,13 @@ export class CofferBackendClient {
   /**
    * Register a pool the authenticated wallet deployed; answers the pool
    * object. The body is `CreatePoolBody` (the parameter stays `unknown` for
-   * compatibility). It cannot carry an image: call `uploadPoolImage` right
-   * after this succeeded. Requires authentication.
+   * compatibility). It cannot carry an image: save it in the LP metadata
+   * draft (`createLpMetadataDraft`, before the transaction), or call
+   * `uploadLpImage` (`uploadPoolImage` on older backends) right after this
+   * succeeded. On a backend with LP metadata (December 2026) the
+   * registration activates the pool's draft, and the pool object carries
+   * `lpToken` (`LpTokenView`), `lpSymbol`, `lpOnchainUri` and
+   * `lpMetadataUri`. Requires authentication.
    */
   createPool<T>(body: unknown): Promise<SdkResult<T>> {
     return this.postDataField<T>("/api/pools", body);
@@ -2087,6 +2310,11 @@ export class CofferBackendClient {
    * Requires authentication. On a backend with pool images (November 2026)
    * the name follows the rule of pool creation — 1–12 English letters and
    * digits, anything else is a 400; before that, 2–64 characters.
+   *
+   * @deprecated Use `updateLpName`: the pool name is the LP token name on a
+   * backend with LP metadata (December 2026). This route keeps working
+   * there and changes the same name, so it is a 409 `lp_name_locked` too
+   * when `lpToken.nameLocked`.
    */
   renamePool(poolAddress: string, name: string): Promise<SdkResult<RenamePoolResponse>> {
     return this.put<RenamePoolResponse>(
@@ -2106,6 +2334,10 @@ export class CofferBackendClient {
    * Statuses: 400 a refused value, a base asset that is not a token of
    * the pool included (that one was a 403 on backends before November
    * 2026); 403 not the pool admin; 404 pool not registered.
+   * On a backend with LP metadata (December 2026) `description` and
+   * `additionalUrl` are deprecated here — use `updateLpDescription` /
+   * `updateLpWebsite` (or `updateLpMetadata`); `baseAssetMint` stays a
+   * setting of this method.
    */
   updatePoolSettings<T>(
     poolAddress: string,
@@ -2130,6 +2362,10 @@ export class CofferBackendClient {
    * registered, 413 over 512 KB, 422 not a PNG/JPEG/WebP, damaged or over
    * the pixel limit, 429 more than 20 image changes of this pool in 10
    * minutes, 503 encoder busy (re-sent by the SDK).
+   *
+   * @deprecated Use `uploadLpImage`: the pool image is the LP token image
+   * on a backend with LP metadata (December 2026). This route keeps working
+   * there and sets the same image.
    */
   uploadPoolImage(
     poolAddress: string,
@@ -2146,6 +2382,9 @@ export class CofferBackendClient {
    * return null too — compose the picture from the token icons).
    * Idempotent. Pool admin only; requires authentication. Shares the 429
    * limit of `uploadPoolImage`.
+   *
+   * @deprecated Use `removeLpImage` (backend with LP metadata, December
+   * 2026). This route keeps working there and removes the same image.
    */
   removePoolImage(
     poolAddress: string,
@@ -2154,6 +2393,151 @@ export class CofferBackendClient {
       `/api/pools/admin/${encodeURIComponent(poolAddress)}/image/remove`,
       {},
     );
+  }
+
+  // ── LP token metadata (backend docs/LP_METADATA.md, December 2026) ──
+  //
+  // The pool's public identity (name, ticker, description, link, image) is
+  // its LP token's metadata, kept by the backend and served as JSON at
+  // `LpMetadataView.uri`. Every call answers the full `LpMetadataView`
+  // (unwrapped from `{ success, data }`). A failure keeps the backend's
+  // JSON body in `error.cause.body` and its `code` (`LpMetadataErrorCode`)
+  // in `error.cause.code`; the HTTP status is `error.cause.status`.
+
+  private lpMetadataPath(poolAddress: string, rest = ""): string {
+    return `/api/pools/admin/${encodeURIComponent(poolAddress)}/lp-metadata${rest}`;
+  }
+
+  /**
+   * Save the LP token metadata of a pool about to be created — call it
+   * BEFORE signing the create-pool transaction: the LP mint's on-chain
+   * `uri` can never change once the pool exists. Flow: derive the pool
+   * address (`derivePoolPda` with the `poolId` that goes into the
+   * transaction) and its LP mint (`deriveLpMint`) locally; send this; check
+   * the answer with `assertLpMetadataUri(data.uri, lpMint)`; put
+   * `{ name, symbol, uri: data.uri }` — the same name and symbol as sent —
+   * into `LpMetadataArgs`; sign and send; then `createPool`. The answer has
+   * `status: "draft"`: not public yet — the first fetch of `uri` after the
+   * mint exists (an indexer's) checks the chain and, the pool's admin being
+   * this wallet, serves it as the pool's metadata (so do `createPool` and
+   * the backend's sweep). Call it right before signing: a draft whose pool
+   * does not appear within 2 hours of its creation is dropped (re-sending
+   * does not extend that). Sending it again from the same wallet updates
+   * the draft; a 4th open draft of a wallet settles the oldest, so a retry
+   * with a new `poolId` is not refused. Requires authentication.
+   * Statuses: 400 a field breaks its rule (`LpMetadataDraftBody`), 409
+   * `lp_metadata_exists` (the pool is registered already or has metadata) /
+   * `lp_draft_owned` (another wallet's draft for this pool) /
+   * `lp_symbol_taken` / `lp_symbol_reserved`, 422
+   * `lp_metadata_unavailable` (this backend does not run v6.1), 429 more
+   * than 20 drafts an hour, 503 `lp_metadata_not_ready` (send again in a
+   * few seconds) / `lp_metadata_misconfigured` (the backend's public URL is
+   * not https: its `uri` would break the on-chain rule) / the image encoder
+   * is busy.
+   */
+  createLpMetadataDraft(
+    body: LpMetadataDraftBody,
+  ): Promise<SdkResult<LpMetadataView>> {
+    return this.postDataField<LpMetadataView>(
+      "/api/pools/lp-metadata/drafts",
+      body,
+      true,
+    );
+  }
+
+  /**
+   * The pool's active LP token metadata with the JSON document as served.
+   * Public. 404 when the pool has none (not registered, or a draft only).
+   * Pool objects carry the same fields as `lpToken` — call this for the
+   * `document` or a single fresh read.
+   */
+  getLpMetadata(poolAddress: string): Promise<SdkResult<LpMetadataView>> {
+    return this.getDataField<LpMetadataView>(
+      `/api/pools/${encodeURIComponent(poolAddress)}/lp-metadata`,
+      true,
+    );
+  }
+
+  /**
+   * Change several fields at once (`LpMetadataPatch`): absent = unchanged,
+   * `""` or `null` clears `description` / `website`. Pool admin only;
+   * requires authentication. Idempotent, so the default re-sends are safe.
+   * The backend writes the metadata, its JSON and the pool's mirror fields
+   * (`poolName`, `description`, `additionalUrl`) together.
+   * Statuses: 400 a field breaks its rule, 403 not the pool admin, 404 pool
+   * not registered, 409 `lp_name_locked` (name or symbol change while
+   * `nameLocked`) / `lp_symbol_taken` / `lp_symbol_reserved`, 429 more than
+   * 30 edits of this pool in 10 minutes (images not counted).
+   */
+  updateLpMetadata(
+    poolAddress: string,
+    patch: LpMetadataPatch,
+  ): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress), patch, true);
+  }
+
+  /**
+   * Change the LP token name (the pool name): the rule of
+   * `LpMetadataDraftBody.name`. A 409 `lp_name_locked` when `nameLocked`
+   * (every pool created since v6.1). Otherwise as `updateLpMetadata`.
+   */
+  updateLpName(poolAddress: string, name: string): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/name"), { name }, true);
+  }
+
+  /**
+   * Change the LP token ticker: the rule of `LpMetadataDraftBody.symbol`.
+   * A 409 `lp_name_locked` when `nameLocked`, `lp_symbol_taken` /
+   * `lp_symbol_reserved` for a ticker of another pool or a reserved one.
+   * Otherwise as `updateLpMetadata`.
+   */
+  updateLpSymbol(poolAddress: string, symbol: string): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/symbol"), { symbol }, true);
+  }
+
+  /**
+   * Set the description (the rule of `LpMetadataDraftBody.description`);
+   * `null` or `""` clears it. Editable while `nameLocked`. Otherwise as
+   * `updateLpMetadata`.
+   */
+  updateLpDescription(
+    poolAddress: string,
+    description: string | null,
+  ): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/description"), { description }, true);
+  }
+
+  /**
+   * Set the admin's link (the rule of `UpdatePoolSettingsBody.additionalUrl`);
+   * `null` or `""` clears it. Editable while `nameLocked`. Otherwise as
+   * `updateLpMetadata`.
+   */
+  updateLpWebsite(
+    poolAddress: string,
+    website: string | null,
+  ): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/website"), { website }, true);
+  }
+
+  /**
+   * Upload the LP token image (the pool image) — the input contract of
+   * `uploadPoolImage`: base64, bare or as a data URL, PNG / JPEG / WebP, at
+   * most 512 KB decoded; stored as a 400×400 WebP. Editable while
+   * `nameLocked`. Answers the full view with the new `image`. Pool admin
+   * only; requires authentication. Idempotent.
+   * Statuses: as `uploadPoolImage` (400, 403, 404, 413, 422, 429, 503).
+   */
+  uploadLpImage(poolAddress: string, image: string): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/image"), { image }, true);
+  }
+
+  /**
+   * Remove the LP token image; answers the view with `image: null` (compose
+   * the picture from the token icons). Idempotent. Pool admin only;
+   * requires authentication. Shares the 429 limit of `uploadLpImage`.
+   */
+  removeLpImage(poolAddress: string): Promise<SdkResult<LpMetadataView>> {
+    return this.postDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/image/remove"), {}, true);
   }
 
   // ── Referral ──
@@ -3174,22 +3558,22 @@ export class CofferBackendClient {
   /**
    * Fetch a response envelope of the form `{ data: T, ... }` and unwrap
    * the `.data` field. The existing Coffer backend wraps most endpoints
-   * this way.
+   * this way. `errorBody`: keep a failure's JSON body (see `rawRequest`).
    */
-  private async getDataField<T>(path: string): Promise<SdkResult<T>> {
-    const res = await this.get<{ data: T }>(path);
+  private async getDataField<T>(path: string, errorBody = false): Promise<SdkResult<T>> {
+    const res = await this.requestWithRefresh<{ data: T }>("GET", path, undefined, {}, errorBody);
     if (!res.ok) return res;
     return ok(res.data?.data);
   }
 
-  private async postDataField<T>(path: string, body: unknown): Promise<SdkResult<T>> {
-    const res = await this.post<{ data: T }>(path, body);
+  private async postDataField<T>(path: string, body: unknown, errorBody = false): Promise<SdkResult<T>> {
+    const res = await this.requestWithRefresh<{ data: T }>("POST", path, body, {}, errorBody);
     if (!res.ok) return res;
     return ok(res.data?.data);
   }
 
-  private async putDataField<T>(path: string, body: unknown): Promise<SdkResult<T>> {
-    const res = await this.put<{ data: T }>(path, body);
+  private async putDataField<T>(path: string, body: unknown, errorBody = false): Promise<SdkResult<T>> {
+    const res = await this.requestWithRefresh<{ data: T }>("PUT", path, body, {}, errorBody);
     if (!res.ok) return res;
     return ok(res.data?.data);
   }

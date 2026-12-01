@@ -113,6 +113,49 @@ export function validateLpMetadata(args: LpMetadataArgs): LpMetadataArgs {
   );
 }
 
+/**
+ * Check the metadata `uri` the Coffer backend returned for a pool about to
+ * be created (`CofferBackendClient.createLpMetadataDraft` →
+ * `LpMetadataView.uri`) before it goes into `LpMetadataArgs.uri`: once the
+ * pool exists that value can never change. Throws unless the uri passes the
+ * on-chain rule (`isValidLpUri`) and its path ends with `/lp/<lpMint>.json`,
+ * with no query or fragment.
+ *
+ * Derive `lpMint` locally, never take it from the backend's answer: the
+ * pool is `derivePoolPda(programId, config, poolId)` with the `poolId` that
+ * goes into the transaction, its LP mint `deriveLpMint(programId, pool)`.
+ * Then a wrong answer (another pool's uri, a mixed-up draft) is refused
+ * before signing and can never go on chain. The host is not checked: the
+ * backend's public URL is its own setting — compare `new URL(uri).origin`
+ * yourself when you know it.
+ */
+export function assertLpMetadataUri(uri: string, lpMint: string | PublicKey): void {
+  let mint: string;
+  try {
+    mint = new PublicKey(lpMint).toBase58();
+  } catch {
+    throw new Error(`LP mint ${String(lpMint)} is not a valid public key`);
+  }
+  if (!isValidLpUri(uri)) {
+    throw new Error(
+      `LP metadata uri ${JSON.stringify(uri)} breaks the on-chain rule (${LP_METADATA_ERRORS.uri.name} ${LP_METADATA_ERRORS.uri.code})`,
+    );
+  }
+  const suffix = `/lp/${mint}.json`;
+  let url: URL | null = null;
+  try {
+    url = new URL(uri);
+  } catch {
+    // Not parseable: refused below.
+  }
+  // Both the raw string and the parsed path: the raw check refuses what the
+  // parser drops (an empty `?` or `#`), the parsed one a suffix that sits in
+  // the authority (`https:///lp/<mint>.json` has the host `lp`).
+  if (!url || url.search !== "" || url.hash !== "" || !uri.endsWith(suffix) || !url.pathname.endsWith(suffix)) {
+    throw new Error(`LP metadata uri ${uri} is not the metadata of LP mint ${mint} (its path must end with ${suffix})`);
+  }
+}
+
 /** Borsh `LpMetadataArgs`: three `String`s (u32 LE length + UTF-8 bytes). */
 export function encodeLpMetadataArgs(args: LpMetadataArgs): Buffer {
   const parts = [args.name, args.symbol, args.uri].map((s) => Buffer.from(s, "utf8"));
@@ -198,7 +241,10 @@ export const LP_TOKEN_ACCOUNT_SIZE_WITH_TRANSFER_FEE = 165 + 1 + (4 + 8) + (4 + 
 /**
  * Test / tooling default. Production deployers (frontend, CLI) MUST pass an
  * explicit creator-chosen value — these strings are immutable once the pool
- * exists.
+ * exists. The `uri` (`https://coffer.so/lp/<label>.json`) is a test-only
+ * placeholder that nothing serves: a pool created through Coffer carries
+ * the backend's uri from `CofferBackendClient.createLpMetadataDraft`,
+ * checked with `assertLpMetadataUri`.
  */
 export function defaultLpMetadata(label: string | number | bigint = "pool"): LpMetadataArgs {
   const tag = String(label).replace(/[^A-Za-z0-9._-]/g, "").slice(0, 20) || "pool";

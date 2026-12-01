@@ -317,6 +317,11 @@ export type {
   UpdateMyProfileBody,
   CreatePoolBody,
   PoolImageResponse,
+  LpTokenView,
+  LpMetadataView,
+  LpMetadataDraftBody,
+  LpMetadataPatch,
+  LpMetadataErrorCode,
   NonceResponse,
   TxChallengeResponse,
   AuthTokens,
@@ -444,7 +449,7 @@ export {
 } from "./utils/hooks";
 export {
   LP_URI_SCHEMES, LP_TOKEN_PROGRAM_ID, LP_METADATA_ERRORS, byteLength, isValidLpName, isValidLpSymbol, isValidLpUri, firstInvalidLpMetadataField, validateLpMetadata,
-  encodeLpMetadataArgs, lpMetadataArgsSize, LP_METADATA_ARGS_MAX_SIZE, lpMintAccountSize, LP_MINT_BASE_SIZE, rentExemptLamports, defaultLpMetadata,
+  assertLpMetadataUri, encodeLpMetadataArgs, lpMetadataArgsSize, LP_METADATA_ARGS_MAX_SIZE, lpMintAccountSize, LP_MINT_BASE_SIZE, rentExemptLamports, defaultLpMetadata,
   LP_METADATA_GOOD, LP_METADATA_MAX, LP_METADATA_FIXTURES, fetchLpMetadata, decodeLpMintAccount,
 } from "./utils/lpMetadata";
 export type { MintAccountReader, FetchedLpMetadata } from "./utils/lpMetadata";

@@ -3,6 +3,30 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## Unreleased — LP token metadata kept by the backend
+
+Needs the backend with LP token metadata (December 2026); see
+[BACKEND_COMPATIBILITY.md](docs/BACKEND_COMPATIBILITY.md) and [POOL_ADMIN.md](docs/POOL_ADMIN.md).
+No breaking change: every new response field is optional.
+
+- NEW `CofferBackendClient` methods, all answering `LpMetadataView`: `createLpMetadataDraft(body)`
+  (`POST /api/pools/lp-metadata/drafts`, before signing the create-pool transaction), `getLpMetadata(poolAddress)`
+  (public), `updateLpMetadata(poolAddress, patch)`, `updateLpName`, `updateLpSymbol`, `updateLpDescription`,
+  `updateLpWebsite`, `uploadLpImage`, `removeLpImage` (`/api/pools/admin/:address/lp-metadata*`). A failure keeps the
+  backend's body and `code` in `error.cause.body` / `error.cause.code`.
+- NEW types `LpTokenView`, `LpMetadataView`, `LpMetadataDraftBody`, `LpMetadataPatch`, `LpMetadataErrorCode`.
+- NEW `assertLpMetadataUri(uri, lpMint)`: throws unless the draft's uri passes the on-chain rule and its path ends with
+  `/lp/<lpMint>.json` (no query or fragment); `lpMint` is derived locally (`derivePoolPda` + `deriveLpMint`), so a
+  wrong backend answer never goes on chain.
+- CHANGED: `CreatePoolBody.poolName` is optional (the name comes from the LP mint or the draft);
+  `AdminPoolEntry.lpToken` / `lpSymbol`; `symbol` on `PortfolioPositionItem.pool`, `PortfolioActivityItem.pool`,
+  `PortfolioChartEvent.pool` and `CampaignPoolRef`; `poolSymbol` on `SwapRouteEntry`, `PortfolioPoolEntry`,
+  `PortfolioHoldingItem.sources.pools[]`, `PublicBoostPool` and `WalletBoostRewards`.
+- DEPRECATED (the routes keep working and write the same fields): `renamePool` → `updateLpName`, `uploadPoolImage` →
+  `uploadLpImage`, `removePoolImage` → `removeLpImage`, `UpdatePoolSettingsBody.description` / `additionalUrl` →
+  `updateLpDescription` / `updateLpWebsite` (`baseAssetMint` stays in `updatePoolSettings`).
+- `defaultLpMetadata`'s uri is documented as a test-only placeholder.
+
 ## 2.0.0 — the v6.1 contracts SDK, rewards on the rc8+ ABI, pool admins' boosts
 
 `@coffer_so/sdk` 2.0.0 merges the v6.1 contracts SDK (`@coffer_so/sdk-v6` 0.4.0, branch
