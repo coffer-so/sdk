@@ -118,8 +118,10 @@ export function validateLpMetadata(args: LpMetadataArgs): LpMetadataArgs {
  * be created (`CofferBackendClient.createLpMetadataDraft` →
  * `LpMetadataView.uri`) before it goes into `LpMetadataArgs.uri`: once the
  * pool exists that value can never change. Throws unless the uri passes the
- * on-chain rule (`isValidLpUri`) and its path ends with `/lp/<lpMint>.json`,
- * with no query or fragment.
+ * on-chain rule (`isValidLpUri`), is `https://` (the program also takes
+ * `ipfs://` and `ar://`, but indexers such as Helius DAS fetch http(s)
+ * only, and the backend's uri is always https) and its path ends with
+ * `/lp/<lpMint>.json`, with no query or fragment.
  *
  * Derive `lpMint` locally, never take it from the backend's answer: the
  * pool is `derivePoolPda(programId, config, poolId)` with the `poolId` that
@@ -140,6 +142,9 @@ export function assertLpMetadataUri(uri: string, lpMint: string | PublicKey): vo
     throw new Error(
       `LP metadata uri ${JSON.stringify(uri)} breaks the on-chain rule (${LP_METADATA_ERRORS.uri.name} ${LP_METADATA_ERRORS.uri.code})`,
     );
+  }
+  if (!uri.startsWith("https://")) {
+    throw new Error(`LP metadata uri ${JSON.stringify(uri)} must be https:// (indexers fetch http(s) only)`);
   }
   const suffix = `/lp/${mint}.json`;
   let url: URL | null = null;

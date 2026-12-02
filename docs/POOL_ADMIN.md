@@ -85,8 +85,12 @@ const lpMetadata = { name, symbol, uri: draft.data.uri }; // the same name and s
 await client.createPool<unknown>({ poolAddress: pool.toBase58() });
 ```
 
-- `assertLpMetadataUri` throws unless the uri passes the on-chain rule and its
-  path ends with `/lp/<lpMint>.json`. Derive `lpMint` locally: then a wrong
+- `assertLpMetadataUri` throws unless the uri passes the on-chain rule, is
+  `https://` and its path ends with `/lp/<lpMint>.json`.
+- Creating a pool with your own uri (SDK / CLI, without the backend's draft):
+  use `https://`. The program also accepts `ipfs://` and `ar://`, but indexers
+  such as Helius DAS fetch http(s) only — such a token would show no image or
+  description. Name and ticker are on chain either way; wallets show those. Derive `lpMint` locally: then a wrong
   answer can never go on chain.
 - The draft is not public: anyone can sign in, and nothing proves who will
   create a pool before its transaction lands. The first fetch of `uri` after

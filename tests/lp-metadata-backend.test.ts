@@ -40,6 +40,12 @@ describe("assertLpMetadataUri", () => {
     }
   });
 
+  test("refuses an ipfs:// or ar:// uri although the program accepts it (indexers fetch http(s) only)", () => {
+    for (const bad of [`ipfs://bafy/lp/${mint}.json`, `ar://tx/lp/${mint}.json`]) {
+      expect(() => assertLpMetadataUri(bad, mint)).toThrow(/must be https/);
+    }
+  });
+
   test("refuses a path that does not end with /lp/<mint>.json", () => {
     for (const bad of [
       `https://api.coffer.so/lp/${mint}.json?v=1`,

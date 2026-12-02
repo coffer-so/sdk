@@ -33,6 +33,8 @@ No breaking change: every new response field is optional.
   and `imageDeferred` (a draft saved without its image), `AdminPoolEntry.hidden` / `hiddenReason`; the documented field
   rules follow the backend's: Latin-only names, descriptions without links / `@` / `#`, tickers compared without
   `.` `_` `-` and held per admin, exact social link shapes.
+- `assertLpMetadataUri` also requires `https://` (the program accepts `ipfs://` / `ar://`, indexers fetch http(s)
+  only); docs recommend https for an own uri.
 
 ## 2.0.0 — the v6.1 contracts SDK, rewards on the rc8+ ABI, pool admins' boosts
 
