@@ -28,6 +28,11 @@ No breaking change: every new response field is optional.
   `uploadLpImage`, `removePoolImage` → `removeLpImage`, `UpdatePoolSettingsBody.description` / `additionalUrl` →
   `updateLpDescription` / `updateLpWebsite` (`baseAssetMint` stays in `updatePoolSettings`).
 - `defaultLpMetadata`'s uri is documented as a test-only placeholder.
+- Backend security review (December 2026): `LpMetadataErrorCode` adds `lp_metadata_locked` (403, moderation locked the
+  metadata) and `lp_pool_exists` (409, a draft for an address that already holds an account); `LpMetadataView.locked`
+  and `imageDeferred` (a draft saved without its image), `AdminPoolEntry.hidden` / `hiddenReason`; the documented field
+  rules follow the backend's: Latin-only names, descriptions without links / `@` / `#`, tickers compared without
+  `.` `_` `-` and held per admin, exact social link shapes.
 
 ## 2.0.0 — the v6.1 contracts SDK, rewards on the rc8+ ABI, pool admins' boosts
 

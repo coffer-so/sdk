@@ -504,6 +504,19 @@ export interface AdminPoolEntry {
   lpToken?: LpTokenView | null;
   /** LP token ticker (`lpToken.symbol`); null when the pool has none yet. Same backend as `lpToken`. */
   lpSymbol?: string | null;
+  /**
+   * The pool is left out of the public lists (still reachable by address,
+   * in portfolios and here): by moderation, or because its on-chain name or
+   * ticker breaks the backend's rules (a pool created with the SDK or CLI).
+   * Absent on backends before the security review (December 2026).
+   */
+  hidden?: boolean;
+  /**
+   * Why: `moderation`, or the broken rule — `name_characters`, `name_link`,
+   * `name_reserved`, `symbol_characters`, `symbol_reserved`, `symbol_token`,
+   * `symbol_taken`; null when not hidden.
+   */
+  hiddenReason?: string | null;
   tvlUsd: number;
   apy: number;
   /**
@@ -666,7 +679,8 @@ export interface LpTokenView {
   /**
    * Public URL of the LP token image: the one the pool admin uploaded, or —
    * for a pool created before LP metadata — the image of the token's own
-   * JSON, carried over as a link (any host); null = none — compose the
+   * JSON, carried over as a link (an https host on port 443, not ours: load
+   * it with `referrerPolicy="no-referrer"`); null = none — compose the
    * picture from the token icons. Opaque: never build or parse it
    * (`imageUrl` mirrors it).
    */
@@ -690,6 +704,19 @@ export interface LpMetadataView extends Omit<LpTokenView, "mint"> {
   twitter: string | null;
   telegram: string | null;
   discord: string | null;
+  /**
+   * Moderation locked this metadata: every pool-admin edit (the `updateLp*`
+   * methods, `uploadLpImage`, `removeLpImage` and the deprecated routes)
+   * answers 403 `lp_metadata_locked` — show the forms read-only. Absent on
+   * backends before the security review (December 2026).
+   */
+  locked?: boolean;
+  /**
+   * `createLpMetadataDraft` only, rarely: the backend's draft images are at
+   * capacity and the draft was saved WITHOUT its image — upload it with
+   * `uploadLpImage` once the pool is registered.
+   */
+  imageDeferred?: boolean;
   poolAddress: string;
   /** LP mint (base58) — `LpTokenView.mint`. */
   lpMint: string;
@@ -714,28 +741,36 @@ export interface LpMetadataDraftBody {
    */
   poolAddress: string;
   /**
-   * LP token name: the on-chain rule (`isValidLpName`: 1–32 bytes of
-   * printable UTF-8, no leading or trailing whitespace) and the backend's
-   * character set of the description; no `://` or `www.`.
+   * LP token name: the on-chain rule (`isValidLpName`: 1–32 bytes, no
+   * leading or trailing whitespace) and the backend's: Latin letters, digits,
+   * spaces and `. , ! ? ( ) ' : ; % + & / -` only; no links, domain-shaped
+   * words, `@` or `#`; not the name of a major token or of Coffer (Solana,
+   * USD Coin, Coffer LP, …). Names may repeat across pools.
    */
   name: string;
   /**
-   * LP token ticker: 1–10 of `[A-Za-z0-9._-]` (`isValidLpSymbol`); not a
-   * reserved ticker and not one of another pool, letter case ignored.
+   * LP token ticker: 1–10 of `[A-Za-z0-9._-]` (`isValidLpSymbol`), compared
+   * in upper case without `.`, `_`, `-` ("usdc.e" is "USDCE"), never
+   * domain-shaped ("claim.gg"): 409 `lp_symbol_reserved` for a reserved
+   * ticker (look-alikes and variants included: "U5DC", "USDC1", "SOLLP") or
+   * a listed token's, 409 `lp_symbol_taken` when a visible pool of another
+   * admin holds it or a look-alike ("DE5K" ~ "DESK"; the same admin may
+   * reuse its own pool's ticker, unless moderation took that pool down).
    */
   symbol: string;
   /**
-   * Up to 280 characters after the backend's trim, the character set of
-   * `UpdatePoolSettingsBody.description`; no links (`://`, `www.`).
+   * Up to 280 characters after the backend's trim: letters of any script,
+   * digits, spaces and `. , ! ? ( ) ' : ; % + & / - – —`; no links, domains,
+   * `@handles` or `#`.
    */
   description?: string;
-  /** One https link, the rule of `UpdatePoolSettingsBody.additionalUrl`. */
+  /** One https link, the rule of `UpdatePoolSettingsBody.additionalUrl`; not a punycode (`xn--`) domain. */
   website?: string;
-  /** X (Twitter) link: https on x.com or twitter.com. */
+  /** X (Twitter) profile: exactly `https://x.com/<handle>` (or twitter.com). */
   twitter?: string;
-  /** Telegram link: https on t.me or telegram.me. */
+  /** Telegram: exactly `https://t.me/<channel>` or `https://t.me/+<invite>` (or telegram.me). */
   telegram?: string;
-  /** Discord link: https on discord.gg or discord.com. */
+  /** Discord invite: exactly `https://discord.gg/<code>` or `https://discord.com/invite/<code>`. */
   discord?: string;
   /**
    * Base64, bare or as a `data:image/...;base64,` URL: PNG, JPEG or WebP,
@@ -767,11 +802,13 @@ export interface LpMetadataPatch {
 export type LpMetadataErrorCode =
   | "lp_metadata_exists" // 409: the pool is registered already or has metadata
   | "lp_draft_owned" // 409: another wallet's draft for this pool
-  | "lp_symbol_taken" // 409: another pool has this ticker (letter case ignored)
-  | "lp_symbol_reserved" // 409: reserved ticker (majors, stablecoins, LSTs, Coffer, tokens of our pools)
+  | "lp_pool_exists" // 409: a draft for an address that already holds an account — register the pool instead
+  | "lp_symbol_taken" // 409: a visible pool of another admin has this ticker (normalized compare)
+  | "lp_symbol_reserved" // 409: reserved ticker (majors, stablecoins, LSTs, Coffer) or a listed token's
   | "lp_name_locked" // 409: name / symbol are fixed on chain
+  | "lp_metadata_locked" // 403: moderation locked this pool's metadata
   | "lp_metadata_unavailable" // 422: this backend does not run v6.1
-  | "lp_metadata_not_ready" // 503: the backend's program check is still running — send again in a few seconds
+  | "lp_metadata_not_ready" // 503: the backend's program check is still running or the chain could not be read — send again in a few seconds
   | "lp_metadata_misconfigured"; // 503: the backend's public URL is not https (a misconfigured stand)
 
 // ── Referral types ──

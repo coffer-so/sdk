@@ -44,6 +44,13 @@ The on-chain metadata of a v6.1 LP mint (name ≤ 32 bytes, symbol ≤ 10, uri
   wallets and explorers show its image, description and link. Otherwise the
   fields show in Coffer only. Wallets always take name and symbol from the
   chain.
+- `locked: true` (moderation): every edit answers 403 `lp_metadata_locked`
+  until moderation unlocks it — show the forms read-only.
+- A pool whose on-chain name or ticker breaks the backend's rules (created
+  with the SDK or CLI and its own values) is registered **hidden**: left out
+  of the public lists (`hidden` / `hiddenReason` on `getAdminPools`), still
+  reachable by address. The rules below are the backend's; the chain accepts
+  more, so check them before signing.
 
 ### Creating a Pool: the Draft Comes First
 
@@ -86,11 +93,16 @@ await client.createPool<unknown>({ poolAddress: pool.toBase58() });
   the mint exists (an indexer reads it right away) checks the chain and, the
   pool's admin being the draft's wallet, serves it as the pool's metadata.
   `createPool` and the backend's sweep (every 10 minutes) do the same.
-- Send the draft right before signing: one whose pool does not appear within
-  2 hours of its creation is dropped (re-sending updates it but does not
-  extend that). A 4th open draft of a wallet settles its oldest one, so a
-  retry with a new `poolId` is not refused. Drafts hold no ticker: only
+- Send the draft right before signing, while the pool does not exist yet: a
+  draft for an address that already holds an account is a 409
+  `lp_pool_exists` (register that pool instead). One whose pool does not
+  appear within 2 hours of its creation is dropped (re-sending updates it but
+  does not extend that). A 4th open draft of a wallet settles its oldest one,
+  so a retry with a new `poolId` is not refused. Drafts hold no ticker: only
   active pools do.
+- `draft.data.imageDeferred === true` (rare: the backend's draft images are at
+  capacity): the draft was saved without its image — call `uploadLpImage`
+  after `createPool`.
 - `poolName` is optional in `CreatePoolBody` on this backend: the name comes
   from the mint. The draft's description, link and image win over the ones in
   the registration body.
@@ -99,11 +111,11 @@ await client.createPool<unknown>({ poolAddress: pool.toBase58() });
 
 | field | rule |
 | --- | --- |
-| `name` | on-chain rule (`isValidLpName`: 1–32 bytes of printable UTF-8, no leading or trailing whitespace) and the character set of the description; no `://` or `www.` |
-| `symbol` | 1–10 of `[A-Za-z0-9._-]` (`isValidLpSymbol`); not reserved (majors, stablecoins, LSTs, Coffer names, tickers of tokens in our pools) and not another pool's ticker — letter case ignored |
-| `description` | as in settings (up to 280 characters after trim, the same character set), and no links (`://`, `www.`) |
-| `website` | as `additionalUrl` in settings: one absolute `https://` URL, at most 200 characters |
-| `twitter`, `telegram`, `discord` | the `website` rule, on the network's own domain: x.com / twitter.com, t.me / telegram.me, discord.gg / discord.com |
+| `name` | on-chain rule (`isValidLpName`: 1–32 bytes, no leading or trailing whitespace) and: Latin letters, digits, spaces and `. , ! ? ( ) ' : ; % + & / -` only; no links, domain-shaped words, `@` or `#`; not the name of a major token or of Coffer (Solana, USD Coin, Coffer LP, …). Names may repeat |
+| `symbol` | 1–10 of `[A-Za-z0-9._-]` (`isValidLpSymbol`), compared in upper case without `.`, `_`, `-`; not domain-shaped (`claim.gg`; `USDC.e` is fine): not reserved (majors, stablecoins, LSTs, Coffer names, also look-alikes and variants such as `U5DC`, `USDC1`, `SOLLP`) or a listed token's ticker (409 `lp_symbol_reserved`); not held by a visible pool of another admin, look-alikes included (`DE5K` ~ `DESK`; 409 `lp_symbol_taken`) — your own pool's ticker is fine, unless moderation took that pool down |
+| `description` | up to 280 characters after trim: letters of any script, digits, spaces and `. , ! ? ( ) ' : ; % + & / - – —`; no links, domains, `@handles` or `#` |
+| `website` | as `additionalUrl` in settings: one absolute `https://` URL, at most 200 characters, not a punycode (`xn--`) domain |
+| `twitter`, `telegram`, `discord` | exactly a profile or invite: `https://x.com/<handle>` (or twitter.com), `https://t.me/<channel>` / `https://t.me/+<invite>` (or telegram.me), `https://discord.gg/<code>` / `https://discord.com/invite/<code>` |
 | `image` | as the pool image: PNG, JPEG or WebP, at most 512 KB decoded, stored as a 400×400 WebP. A pool created before LP metadata may show the image of its token's own JSON, carried over as a link; the next upload or removal replaces it |
 
 ### Editing
@@ -150,18 +162,20 @@ if (!res.ok) {
 | status | `code` | when |
 | --- | --- | --- |
 | 400 | — | a field breaks its rule |
-| 403 / 404 | — | not the pool admin / the pool is not registered (`getLpMetadata`: no active metadata) |
+| 403 / 404 | — | not the pool admin (read from chain) / the pool is not registered (`getLpMetadata`: no active metadata) |
+| 403 | `lp_metadata_locked` | moderation locked this pool's metadata |
 | 409 | `lp_metadata_exists` | draft: the pool is registered already or has metadata |
 | 409 | `lp_draft_owned` | draft: another wallet's draft for this pool |
-| 409 | `lp_symbol_taken` | another pool has this ticker (letter case ignored) |
-| 409 | `lp_symbol_reserved` | a reserved ticker |
+| 409 | `lp_pool_exists` | draft: an account already sits at this pool address — register it instead |
+| 409 | `lp_symbol_taken` | a visible pool of another admin has this ticker |
+| 409 | `lp_symbol_reserved` | a reserved ticker or a listed token's |
 | 409 | `lp_name_locked` | name or symbol change while `nameLocked` |
 | 413 / 422 | — | image: over 512 KB / not a PNG, JPEG or WebP, damaged or over 2048×2048 px |
 | 422 | `lp_metadata_unavailable` | draft: this backend does not run v6.1 |
 | 429 | — | draft: 20 requests per wallet per hour; edits: 30 per pool in 10 minutes; images: 20 per pool in 10 minutes |
-| 503 | `lp_metadata_not_ready` | draft: the backend's program check is still running — send again in a few seconds |
+| 503 | `lp_metadata_not_ready` | draft: the backend's program check is still running or the chain could not be read — send again in a few seconds |
 | 503 | `lp_metadata_misconfigured` | draft: the backend's public URL is not https (a misconfigured stand) |
-| 503 | — | image: the encoder is busy |
+| 503 | — | image: the encoder is busy; edits: the pool admin could not be read from chain just now — send again |
 
 The writes are idempotent and use the default retry policy (network
 failures, timeouts, 429 and 5xx; up to 3 attempts).
