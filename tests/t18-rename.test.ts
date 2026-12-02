@@ -97,7 +97,8 @@ describe("T18 package surface", () => {
   test("package is @coffer_so/sdk-v6 at >= 0.2.0 (breaking rename, no aliases)", () => {
     // 2.0.0: the v6.1 SDK merged into the @coffer_so/sdk line (with coffer_rewards and the backend client).
     expect(pkgJson.name).toBe("@coffer_so/sdk");
-    expect(pkgJson.version).toBe("2.0.0");
+    // Any 2.x release (2.1.0: LP token metadata of the backend) — the rename holds for the whole major.
+    expect(pkgJson.version).toMatch(/^2\.\d+\.\d+$/);
   });
 
   test("renamed clients and helpers are exported from the package root", () => {
