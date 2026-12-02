@@ -435,8 +435,10 @@ export type { PoolAccountReader } from "./clients/poolIdentity";
 export {
   buildAtomicDeploy, sendAtomicDeploy, sendSignedDeploy, waitForNextSlot, computeUnitsOf, bundleTransactions, assertDontFrontReadOnly, deployHookAccounts,
   v0WireSize, v0AccountCount, randomPoolId, SOLANA_TX_LIMIT, TRACE_BUDGET, ATA_CREATE_TRACE, INIT_POOL_TRACE, seedTrace, JITO_DONT_FRONT, POOL_CONFIG_LEN, POOL_CONFIG_DISCRIMINATOR,
+  SOLANA_LOG_LIMIT, SEED_LOG_BUDGET, COMPUTE_BUDGET_LOG_BYTES, ATA_CREATE_LOG_BYTES, INIT_POOL_RUNTIME_LOG_BYTES, PREFUNDED_ACCOUNT_LOG_BYTES,
+  programDataLogBytes, cofferEventBytes, initializePoolLogBytes, seedLiquidityLogBytes, setSwapsEnabledLogBytes, estimateDeployLogBytes,
 } from "./clients/atomicDeploy";
-export type { DeployBuildConnection, DeploySendConnection } from "./clients/atomicDeploy";
+export type { DeployBuildConnection, DeploySendConnection, DeployLogParams, DeployTxLogShape } from "./clients/atomicDeploy";
 export {
   HOOK_CONFIG_LEN, hookCallerPda, validateHookConfig, encodeHookConfig, encodeOptionHookConfig, hookConfigArg, hookAccountSlice, hookAccountSliceFor,
   requireHookSlice, HOOK_FIXTURE_PROGRAM_ID, hookFixtureCfgAddress, hookFixtureKycAddress, fixtureHookExtras, resolveHookSlice, hookOpFlags, hookCallbackCount,

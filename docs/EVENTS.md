@@ -161,6 +161,11 @@ which is runtime plumbing for nine CPI legs) — an N10 zap truncates on a
 default-cap node whatever the events weigh; index zaps from a node with a
 raised `--log-messages-bytes-limit` or replay through RPC on `Log truncated`
 (the receipt is the last event and the first to be cut). N ≤ 5 zaps fit.
+A pool deploy's seed `LiquidityAddedV2` is likewise its last line: since
+2026-12-02 `buildAtomicDeploy` (auto) keeps the seed transaction's estimated
+log within 9,000 B by moving ATA creations out of it, and reports
+`seedLogBudgetExceeded` when it cannot (hooks); see
+[CONTRACT_COMPATIBILITY.md](CONTRACT_COMPATIBILITY.md#atomic-deploy-layouts-and-the-seed-log-budget-2026-12-02).
 
 ## 6. Fixtures and tests
 

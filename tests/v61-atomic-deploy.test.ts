@@ -9,10 +9,13 @@ import BN from "bn.js";
 import {
   buildAtomicDeploy, DeployBuildConnection, SOLANA_TX_LIMIT, TRACE_BUDGET, INIT_POOL_TRACE, ATA_CREATE_TRACE, seedTrace, JITO_DONT_FRONT,
   POOL_CONFIG_LEN, POOL_CONFIG_DISCRIMINATOR, v0WireSize, v0AccountCount, randomPoolId, assertDontFrontReadOnly, bundleTransactions, deployHookAccounts,
+  SEED_LOG_BUDGET, PREFUNDED_ACCOUNT_LOG_BYTES, estimateDeployLogBytes, sendAtomicDeploy,
 } from "../src/clients/atomicDeploy";
+import rwaProfiles from "./fixtures/rwa/MINT-PROFILES.json";
+import rwaMints from "./fixtures/rwa/RPC-final-selection-base64.json";
 import { validatePoolIdentity, verifyCreatedPool, POOL_ACCOUNT_DISCRIMINATOR, randomPoolIdU64 } from "../src/clients/poolIdentity";
 import { POOL_LAYOUT, TOKEN_SLOT_LAYOUT, POOL_LEN_V61, POOL_LEN_V5 } from "../src/parsers/layout";
-import { LP_METADATA_GOOD } from "../src/utils/lpMetadata";
+import { LP_METADATA_GOOD, LP_METADATA_MAX } from "../src/utils/lpMetadata";
 import { hookCallerPda } from "../src/utils/hooks";
 import { HOOK_FLAGS, DEFAULT_INITIAL_LP_SUPPLY, MIN_INITIAL_LP_SUPPLY } from "../src/config";
 import { derivePoolPda, deriveLpMint, deriveAta } from "../src/utils/pda";
@@ -57,6 +60,7 @@ function params(n: number, extra: Record<string, unknown> = {}) {
 const progs = (tx: VersionedTransaction) => tx.message.compiledInstructions.map((ci) => tx.message.staticAccountKeys[ci.programIdIndex].toBase58());
 const INIT_DISC = "5fb40aac54aee828", SEED_DISC = "b4395e2349300d0b", SET_SWAPS_DISC = "909acd3af1a94028";
 const discs = (ixs: { data: Buffer }[]) => ixs.map((ix) => ix.data.subarray(0, 8).toString("hex"));
+const atasIn = (ixs: { programId: PublicKey }[]) => ixs.filter((ix) => ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)).length;
 
 describe("layouts", () => {
   test("[P01] n=2: single transaction, init + 3 ATAs + seed, CU ix first, no ALT", async () => {
@@ -78,8 +82,10 @@ describe("layouts", () => {
     expect(r.swapsEnabledAtLaunch).toBe(true); expect(r.computeBudgetInTx2).toBe(true);
     expect(conn.calls).not.toContain("getSlot");
   });
-  test("[P02] n=5: ALT in tx1, init + ATAs + seed in tx2 (alt-1)", async () => {
-    const p = params(5); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+  test("[P02] n=6: ALT + spilled vault ATAs in tx1, init + the rest + seed in tx2 (alt-1)", async () => {
+    // n=5 now fits `split` without a table ([L02b]); n=6 needs the ALT, and the log budget spills 5 of
+    // the 6 vault ATAs next to it (8,884 B estimated; with all 7 ATAs next to the seed: 15,755 B).
+    const p = params(6); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
     expect(r.layout).toBe("alt-1"); expect(r.transactions.length).toBe(2); expect(r.seedTxIndex).toBe(2); expect(r.poolTxCount).toBe(1);
     expect(r.altAddress).not.toBeNull(); expect(r.altAddresses.length).toBeGreaterThan(0);
     expect(r.instructions[0][0].programId.equals(AddressLookupTableProgram.programId)).toBe(true);
@@ -87,6 +93,9 @@ describe("layouts", () => {
     expect(r.txSizes.every((s) => s <= SOLANA_TX_LIMIT)).toBe(true); expect(r.traces.every((t) => t <= TRACE_BUDGET)).toBe(true);
     expect(r.transactions[1].message.addressTableLookups.length).toBe(1);
     expect(r.transactions[1].message.addressTableLookups[0].accountKey.equals(r.altAddress!)).toBe(true);
+    expect(r.vaultAtasInTx1).toBe(5);
+    expect(atasIn(r.instructions[0])).toBe(5); expect(atasIn(r.instructions[1])).toBe(2);
+    expect(r.estimatedSeedTxLogBytes).toBeLessThanOrEqual(SEED_LOG_BUDGET); expect(r.seedLogBudgetExceeded).toBe(false);
     expect(bundleTransactions(r).length).toBe(1);
   });
   test("[P03] n=10: the ALT packet is full (1232 B), so init gets its own packet (alt-2) and the seed is last", async () => {
@@ -96,14 +105,15 @@ describe("layouts", () => {
     expect(discs(r.instructions[1])).toContain(INIT_DISC); expect(discs(r.instructions[1])).not.toContain(SEED_DISC);
     expect(discs(r.instructions[2])).toContain(SEED_DISC); expect(discs(r.instructions[2])).not.toContain(INIT_DISC);
     expect(r.txSizes.every((s) => s <= SOLANA_TX_LIMIT)).toBe(true); expect(r.traces.every((t) => t <= TRACE_BUDGET)).toBe(true);
-    // tx3 = 10 ATAs + seed is exactly at the trace budget with spill 1 and NO explicit CU ix (the default
-    // 200k × top-level budget covers it); tx2 = init + 1 vault ATA.
-    expect(r.vaultAtasInTx1).toBe(1); expect(r.computeBudgetInTx2).toBe(false);
-    expect(r.traces).toEqual([2, INIT_POOL_TRACE + ATA_CREATE_TRACE, ATA_CREATE_TRACE * 10 + seedTrace(10)]);
-    expect(r.traces[2]).toBe(TRACE_BUDGET);
-    expect(r.instructions[2].some((ix) => ix.programId.equals(ComputeBudgetProgram.programId))).toBe(false);
-    expect(r.instructions[1].filter((ix) => ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)).length).toBe(1);
-    expect(r.instructions[2].filter((ix) => ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)).length).toBe(10);
+    // The log budget moves 8 vault ATAs next to init: tx3 = 2 vault ATAs + LP ATA + seed is 8,379 B
+    // estimated (the old 10 ATAs + seed: 17,708 B, the seed event cut). Both pool transactions
+    // keep an explicit CU limit.
+    expect(r.vaultAtasInTx1).toBe(8); expect(r.computeBudgetInTx2).toBe(true);
+    expect(r.traces).toEqual([2, INIT_POOL_TRACE + ATA_CREATE_TRACE * 8 + 1, ATA_CREATE_TRACE * 3 + seedTrace(10) + 1]);
+    expect(r.instructions[2].filter((ix) => ix.programId.equals(ComputeBudgetProgram.programId)).length).toBe(1);
+    expect(atasIn(r.instructions[1])).toBe(8);
+    expect(atasIn(r.instructions[2])).toBe(3);
+    expect(r.estimatedSeedTxLogBytes).toBe(8379); expect(r.seedLogBudgetExceeded).toBe(false);
     expect(r.accountCount).toBeGreaterThan(30);
     // the bundle = the pool-state transactions (the ALT packet lands first, on its own)
     expect(bundleTransactions(r).length).toBe(2);
@@ -236,23 +246,25 @@ describe("refusals", () => {
   });
 });
 
+/** A pool account image that `verifyCreatedPool` accepts for `expected`. */
+function image(expected: ExpectedPoolIdentity, len = POOL_LEN_V61, o: { swapsEnabled?: boolean; admin?: PublicKey } = {}): Buffer {
+  const b = Buffer.alloc(len);
+  POOL_ACCOUNT_DISCRIMINATOR.copy(b, 0);
+  expected.config.toBuffer().copy(b, POOL_LAYOUT.CONFIG.offset);
+  b[POOL_LAYOUT.TOKEN_COUNT.offset] = expected.mints.length;
+  b.writeBigUInt64LE(expected.poolId, POOL_LAYOUT.POOL_ID.offset);
+  b.writeUInt32LE(expected.swapFeeRate, POOL_LAYOUT.SWAP_FEE_RATE.offset);
+  b[POOL_LAYOUT.POOL_ENABLED.offset] = 1; b[POOL_LAYOUT.SWAPS_ENABLED.offset] = (o.swapsEnabled ?? true) ? 1 : 0;
+  (o.admin ?? expected.poolAdmin).toBuffer().copy(b, POOL_LAYOUT.POOL_ADMIN.offset);
+  expected.mints.forEach((m, i) => {
+    const s = POOL_LAYOUT.TOKENS.offset + i * TOKEN_SLOT_LAYOUT.TOTAL;
+    m.toBuffer().copy(b, s + TOKEN_SLOT_LAYOUT.MINT.offset); expected.tokenPrograms[i].toBuffer().copy(b, s + TOKEN_SLOT_LAYOUT.TOKEN_PROGRAM.offset);
+    b.writeBigUInt64LE(expected.weights[i], s + TOKEN_SLOT_LAYOUT.NORMALIZED_WEIGHT.offset);
+  });
+  return b;
+}
+
 describe("pool identity (I-08)", () => {
-  function image(expected: ExpectedPoolIdentity, len = POOL_LEN_V61, o: { swapsEnabled?: boolean; admin?: PublicKey } = {}): Buffer {
-    const b = Buffer.alloc(len);
-    POOL_ACCOUNT_DISCRIMINATOR.copy(b, 0);
-    expected.config.toBuffer().copy(b, POOL_LAYOUT.CONFIG.offset);
-    b[POOL_LAYOUT.TOKEN_COUNT.offset] = expected.mints.length;
-    b.writeBigUInt64LE(expected.poolId, POOL_LAYOUT.POOL_ID.offset);
-    b.writeUInt32LE(expected.swapFeeRate, POOL_LAYOUT.SWAP_FEE_RATE.offset);
-    b[POOL_LAYOUT.POOL_ENABLED.offset] = 1; b[POOL_LAYOUT.SWAPS_ENABLED.offset] = (o.swapsEnabled ?? true) ? 1 : 0;
-    (o.admin ?? expected.poolAdmin).toBuffer().copy(b, POOL_LAYOUT.POOL_ADMIN.offset);
-    expected.mints.forEach((m, i) => {
-      const s = POOL_LAYOUT.TOKENS.offset + i * TOKEN_SLOT_LAYOUT.TOTAL;
-      m.toBuffer().copy(b, s + TOKEN_SLOT_LAYOUT.MINT.offset); expected.tokenPrograms[i].toBuffer().copy(b, s + TOKEN_SLOT_LAYOUT.TOKEN_PROGRAM.offset);
-      b.writeBigUInt64LE(expected.weights[i], s + TOKEN_SLOT_LAYOUT.NORMALIZED_WEIGHT.offset);
-    });
-    return b;
-  }
   const expectedOf = (): ExpectedPoolIdentity => ({
     programId: cfg.programs.cofferPool, config: pk(), poolId: 7n, poolAdmin: pk(), mints: [pk(), pk()], tokenPrograms: [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID],
     weights: [6000n, 4000n], swapFeeRate: 3000, swapsEnabled: true,
@@ -405,5 +417,191 @@ describe("current source seed combinations (concentration-factor-20261102)", () 
     expect(r.txSizes.every(s => s <= SOLANA_TX_LIMIT)).toBe(true);
     await expect(buildAtomicDeploy(cfg, conn, { ...p, seedExtraAccounts: [] })).rejects.toThrow(/exact resolved/);
     await expect(buildAtomicDeploy(cfg, conn, { ...p, externalCpiTraceBudget: 0 })).rejects.toThrow(/externalCpiTraceBudget/);
+  });
+});
+
+describe("seed log budget (layout auto, 2026-12-02)", () => {
+  /** A Token-2022 mint with a PermanentDelegate extension (an xStocks-like mint: its new ATAs log the delegate warning). */
+  function permanentDelegateMint(decimals = 8): Buffer {
+    const base = Buffer.alloc(166); base[44] = decimals; base[45] = 1; base[165] = 1;
+    const tlv = Buffer.alloc(4 + 32); tlv.writeUInt16LE(12); tlv.writeUInt16LE(32, 2); pk().toBuffer().copy(tlv, 4);
+    return Buffer.concat([base, tlv]);
+  }
+  function t22Params(n: number, extra: Record<string, unknown> = {}) {
+    const p = params(n, { virtualBalances: Array(n).fill(new BN(10).pow(new BN(9))), ...extra });
+    p.tokenPrograms = Array(n).fill(TOKEN_2022_PROGRAM_ID);
+    p.seedMintSnapshots = p.mints.map((address: PublicKey) => ({ address, owner: TOKEN_2022_PROGRAM_ID, data: permanentDelegateMint() }));
+    return p;
+  }
+  /** The six xStocks mints of the RWA fixtures, with their real mainnet account bytes. */
+  function xStocksParams(extra: Record<string, unknown> = {}) {
+    const picked = rwaProfiles.records.map((r, i) => ({ r, i })).filter(({ r }) => r.issuer === "xStocks");
+    expect(picked.length).toBe(6);
+    const mints = picked.map(({ r }) => new PublicKey(r.mint));
+    return params(6, {
+      mints, tokenPrograms: Array(6).fill(TOKEN_2022_PROGRAM_ID), virtualBalances: Array(6).fill(new BN(10).pow(new BN(9))),
+      seedMintSnapshots: picked.map(({ r, i }) => ({ address: new PublicKey(r.mint), owner: TOKEN_2022_PROGRAM_ID, data: Buffer.from(rwaMints.result.value[i].data[0], "base64") })),
+      ...extra,
+    });
+  }
+  const initIndexOf = (r: { instructions: { data: Buffer }[][] }) => r.instructions.findIndex((ixs) => discs(ixs).includes(INIT_DISC));
+  /** The instruction kinds of the seed transaction, as `estimateDeployLogBytes` takes them. */
+  const seedShape = (r: { instructions: { programId: PublicKey; data: Buffer }[][]; seedTxIndex: number }) => {
+    const ixs = r.instructions[r.seedTxIndex - 1];
+    return {
+      computeBudgetIxs: ixs.filter((ix) => ix.programId.equals(ComputeBudgetProgram.programId)).length, ataCreates: atasIn(ixs),
+      initializePool: discs(ixs).includes(INIT_DISC), seedLiquidity: discs(ixs).includes(SEED_DISC), setSwapsEnabled: discs(ixs).includes(SET_SWAPS_DISC),
+    };
+  };
+
+  test("[L01] n=2 plain SPL stays single: the whole deploy is under the budget", async () => {
+    const p = params(2); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+    expect(r.layout).toBe("single");
+    expect(r.estimatedSeedTxLogBytes).toBe(estimateDeployLogBytes({ tokenCount: 2, lpMetadata: LP_METADATA_GOOD }, seedShape(r)));
+    expect(r.estimatedSeedTxLogBytes).toBe(8527); expect(r.seedLogBudgetExceeded).toBe(false);
+    // n=2 with two permanent-delegate mints too
+    const t = t22Params(2); expect((await buildAtomicDeploy(cfg, fakeConnection(t.config), t)).layout).toBe("single");
+  });
+
+  test("[L02] n=3 Token-2022 with a permanent delegate: split — vault ATAs in tx1, init + LP ATA + seed atomic in tx2", async () => {
+    const p = t22Params(3); const conn = fakeConnection(p.config);
+    const r = await buildAtomicDeploy(cfg, conn, p);
+    expect(r.layout).toBe("split"); expect(r.transactions.length).toBe(2); expect(r.seedTxIndex).toBe(2); expect(r.poolTxCount).toBe(1);
+    expect(r.altAddress).toBeNull(); expect(r.altAddresses).toEqual([]);
+    expect(r.transactions.every((tx) => tx.message.addressTableLookups.length === 0)).toBe(true);
+    // tx1: the three vault ATA creations and nothing else
+    expect(r.instructions[0].length).toBe(3); expect(atasIn(r.instructions[0])).toBe(3);
+    expect(r.instructions[0].map((ix) => ix.keys[1].pubkey.toBase58())).toEqual(r.vaults.map(String));
+    // tx2: CU limit, init (tx index 1, as every multi-transaction layout), the LP ATA only, the seed
+    expect(initIndexOf(r)).toBe(1);
+    expect(discs(r.instructions[1]).filter((d) => d === INIT_DISC || d === SEED_DISC)).toEqual([INIT_DISC, SEED_DISC]);
+    expect(atasIn(r.instructions[1])).toBe(1);
+    expect(r.instructions[1].find((ix) => ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID))!.keys[1].pubkey.equals(r.userLpAccount)).toBe(true);
+    expect(r.vaultAtasInTx1).toBe(3); expect(r.computeBudgetInTx2).toBe(true);
+    expect(r.traces).toEqual([ATA_CREATE_TRACE * 3, INIT_POOL_TRACE + ATA_CREATE_TRACE + seedTrace(3) + 1]);
+    expect(r.txSizes.every((s) => s <= SOLANA_TX_LIMIT)).toBe(true); expect(r.txSizes[1]).toBeLessThanOrEqual(SOLANA_TX_LIMIT - 32);
+    expect(r.estimatedSeedTxLogBytes).toBeLessThanOrEqual(SEED_LOG_BUDGET); expect(r.seedLogBudgetExceeded).toBe(false);
+    expect(r.estimatedSeedTxLogBytes).toBe(estimateDeployLogBytes({ tokenCount: 3, lpMetadata: LP_METADATA_GOOD }, seedShape(r)));
+    // no table, so no recent slot is needed; the bundle is the pool transaction alone
+    expect(conn.calls).not.toContain("getSlot");
+    expect(bundleTransactions(r)).toEqual([r.transactions[1]]);
+    // all-in-one (what auto built before) would be 10,334 B estimated
+    const single = await buildAtomicDeploy(cfg, fakeConnection(p.config), { ...p, layout: "single" });
+    expect(single.layout).toBe("single"); expect(single.estimatedSeedTxLogBytes).toBe(10_334); expect(single.seedLogBudgetExceeded).toBe(true);
+  });
+
+  test("[L02b] n=3..5 plain SPL fit split too; the paused launch keeps set_swaps_enabled next to the seed", async () => {
+    for (const n of [3, 4, 5]) {
+      const p = params(n, { swapsEnabledAtLaunch: false }); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+      expect([n, r.layout]).toEqual([n, "split"]);
+      expect(discs(r.instructions[1]).slice(-2)).toEqual([SEED_DISC, SET_SWAPS_DISC]);
+      expect(r.estimatedSeedTxLogBytes).toBeLessThanOrEqual(SEED_LOG_BUDGET);
+      expect(r.traces.every((t) => t <= TRACE_BUDGET)).toBe(true); expect(r.txSizes.every((s) => s <= SOLANA_TX_LIMIT)).toBe(true);
+    }
+  });
+
+  test("[L03] n=6 real xStocks mints: alt-1 with the vault ATAs the budget needs spilled next to the ALT", async () => {
+    const p = xStocksParams(); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+    expect(r.layout).toBe("alt-1"); expect(r.transactions.length).toBe(2); expect(initIndexOf(r)).toBe(1);
+    expect(r.estimatedSeedTxLogBytes).toBeLessThanOrEqual(SEED_LOG_BUDGET); expect(r.seedLogBudgetExceeded).toBe(false);
+    // the smallest spill that fits: 5 vault ATAs in tx1, 1 vault + the LP ATA with the seed
+    expect(r.vaultAtasInTx1).toBe(5);
+    expect(atasIn(r.instructions[0])).toBe(5); expect(atasIn(r.instructions[1])).toBe(2);
+    expect(r.estimatedSeedTxLogBytes).toBe(estimateDeployLogBytes({ tokenCount: 6, lpMetadata: LP_METADATA_GOOD }, seedShape(r)));
+    expect(r.traces.every((t) => t <= TRACE_BUDGET)).toBe(true); expect(r.txSizes.every((s) => s <= SOLANA_TX_LIMIT)).toBe(true);
+    // the 4Pup8z / 4ukpLq shape (every ATA with the seed) is what explicit "alt" still builds
+    const old = await buildAtomicDeploy(cfg, fakeConnection(p.config), { ...p, layout: "alt" });
+    expect(old.layout).toBe("alt-1"); expect(old.vaultAtasInTx1).toBe(0); expect(old.seedLogBudgetExceeded).toBe(true);
+  });
+
+  test("[L04] n=10: alt-2, the seed transaction under the budget, every trace within TRACE_BUDGET", async () => {
+    for (const extra of [{}, { swapsEnabledAtLaunch: false, computeUnitPrice: 1_000, lpMetadata: LP_METADATA_MAX }]) {
+      const p = t22Params(10, extra); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+      expect(r.layout).toBe("alt-2"); expect(initIndexOf(r)).toBe(1); expect(r.seedTxIndex).toBe(3);
+      expect(r.estimatedSeedTxLogBytes).toBeLessThanOrEqual(SEED_LOG_BUDGET); expect(r.seedLogBudgetExceeded).toBe(false);
+      expect(r.traces.every((t) => t <= TRACE_BUDGET)).toBe(true); expect(r.txSizes.every((s) => s <= SOLANA_TX_LIMIT)).toBe(true);
+      // the minimum the budget needs (8 of 10) sits next to init; the seed keeps 2 vault ATAs + the LP ATA
+      expect(r.vaultAtasInTx1).toBe(8); expect(atasIn(r.instructions[1])).toBe(8); expect(atasIn(r.instructions[2])).toBe(3);
+      expect(discs(r.instructions[1])[r.instructions[1].length - 9]).toBe(INIT_DISC); // init before its 8 ATAs
+    }
+  });
+
+  test("[L05] hook code in the seed: no layout meets the budget, the budget-free search builds what it built before", async () => {
+    const hookProgram = pk();
+    const hookConfig = { program: hookProgram, flags: HOOK_FLAGS.BEFORE_SWAP | HOOK_FLAGS.BEFORE_ADD_LIQUIDITY, feeMin: 0, feeMax: 0, maxCu: 20_000, accountsLen: 2 };
+    const hookAccounts = [{ pubkey: hookProgram, isSigner: false, isWritable: false }, { pubkey: hookCallerPda(hookProgram, cfg.programs.cofferPool)[0], isSigner: false, isWritable: false }];
+    const occupied = new Map([[hookProgram.toBase58(), { owner: SystemProgram.programId, data: Buffer.alloc(0), executable: true }]]);
+    for (const [n, layout, atas] of [[2, "single", [3]], [6, "alt-1", [0, 7]], [10, "alt-2", [0, 2, 9]]] as const) {
+      const p = params(n, { hookConfig, hookAccounts, externalCpiTraceBudget: 2 });
+      const conn = fakeConnection(p.config, { occupied });
+      const r = await buildAtomicDeploy(cfg, conn, p);
+      expect([n, r.layout, r.instructions.map(atasIn)]).toEqual([n, layout, atas]);
+      expect(r.estimatedSeedTxLogBytes).toBe(Infinity); expect(r.seedLogBudgetExceeded).toBe(true);
+      // a seed transaction that runs hook code is unbounded in every layout: no budgeted pass ran
+      if (n === 2) expect(conn.calls).not.toContain("getSlot");
+    }
+  });
+
+  test("[L06] a swap-only native hook: OnRegister runs in init (unknown log), the deploy keeps its layout of before and reports it", async () => {
+    const hookProgram = pk();
+    const p = params(2, {
+      hookConfig: { program: hookProgram, flags: HOOK_FLAGS.BEFORE_SWAP, feeMin: 0, feeMax: 0, maxCu: 20_000, accountsLen: 2 },
+      hookAccounts: [{ pubkey: hookProgram, isSigner: false, isWritable: false }, { pubkey: hookCallerPda(hookProgram, cfg.programs.cofferPool)[0], isSigner: false, isWritable: false }],
+      externalCpiTraceBudget: 6,
+    });
+    const occupied = new Map([[hookProgram.toBase58(), { owner: SystemProgram.programId, data: Buffer.alloc(0), executable: true }]]);
+    const r = await buildAtomicDeploy(cfg, fakeConnection(p.config, { occupied }), p);
+    expect(r.layout).toBe("single"); expect(initIndexOf(r)).toBe(0);
+    expect(discs(r.instructions[0])).toContain(SEED_DISC);
+    expect(r.estimatedSeedTxLogBytes).toBe(Infinity); expect(r.seedLogBudgetExceeded).toBe(true);
+    const s = await buildAtomicDeploy(cfg, fakeConnection(p.config, { occupied }), { ...p, allowSplit: false });
+    expect(s.layout).toBe("single"); expect(s.estimatedSeedTxLogBytes).toBe(Infinity); expect(s.seedLogBudgetExceeded).toBe(true);
+  });
+
+  test("[L07] explicit layouts ignore the budget and report it", async () => {
+    const p3 = t22Params(3, { layout: "single" });
+    const single = await buildAtomicDeploy(cfg, fakeConnection(p3.config), p3);
+    expect(single.layout).toBe("single"); expect(atasIn(single.instructions[0])).toBe(4);
+    expect(single.estimatedSeedTxLogBytes).toBeGreaterThan(SEED_LOG_BUDGET); expect(single.seedLogBudgetExceeded).toBe(true);
+    const p5 = params(5, { layout: "alt" });
+    const alt = await buildAtomicDeploy(cfg, fakeConnection(p5.config), p5);
+    expect(alt.layout).toBe("alt-1"); expect(alt.vaultAtasInTx1).toBe(0); expect(atasIn(alt.instructions[1])).toBe(6);
+    expect(alt.estimatedSeedTxLogBytes).toBe(13_948); expect(alt.seedLogBudgetExceeded).toBe(true);
+    const p2 = params(2, { layout: "alt" });
+    const alt2 = await buildAtomicDeploy(cfg, fakeConnection(p2.config), p2);
+    expect(alt2.layout).toBe("alt-1"); expect(alt2.seedLogBudgetExceeded).toBe(false);
+  });
+
+  test("[L08] no budgeted layout fits the packet / trace limits (n=9, allowSplit false): the budget-free alt-1 still builds", async () => {
+    const p = params(9, { allowSplit: false }); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+    expect(r.layout).toBe("alt-1"); expect(r.traces.every((t) => t <= TRACE_BUDGET)).toBe(true);
+    expect(r.seedLogBudgetExceeded).toBe(true); expect(r.estimatedSeedTxLogBytes).toBeGreaterThan(SEED_LOG_BUDGET);
+  });
+
+  test("[L09] a pre-funded pool PDA: init costs 2 more trace slots and ~200 more log bytes", async () => {
+    const p = params(2);
+    const [poolPda] = derivePoolPda(cfg.programs.cofferPool, p.config, p.poolId);
+    const plain = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+    const funded = await buildAtomicDeploy(cfg, fakeConnection(p.config, { occupied: new Map([[poolPda.toBase58(), { owner: SystemProgram.programId, data: Buffer.alloc(0) }]]) }), p);
+    expect(funded.layout).toBe("single");
+    expect(funded.traces[0]).toBe(plain.traces[0] + 2);
+    expect(funded.estimatedSeedTxLogBytes).toBe(plain.estimatedSeedTxLogBytes + PREFUNDED_ACCOUNT_LOG_BYTES);
+  });
+
+  test("[L10] sendAtomicDeploy lands split as vault ATAs, then init + seed; no slot wait, the pool is verified after tx2", async () => {
+    const p = t22Params(3); const r = await buildAtomicDeploy(cfg, fakeConnection(p.config), p);
+    expect(r.layout).toBe("split");
+    const calls: string[] = [];
+    let sent = 0;
+    const conn = {
+      async sendRawTransaction() { calls.push("send"); return `sig${++sent}`; },
+      async confirmTransaction() { calls.push("confirm"); return { value: { err: null } }; },
+      async getSlot() { calls.push("getSlot"); return 1; },
+      async getTransaction() { return { meta: { computeUnitsConsumed: 7 } }; },
+      async getAccountInfo() { calls.push("verify"); return { owner: r.expectedIdentity.programId, data: image(r.expectedIdentity), executable: false, lamports: 1 }; },
+    };
+    const out = await sendAtomicDeploy(conn, r.transactions, r);
+    expect(out.signatures).toEqual(["sig1", "sig2"]);
+    expect(calls).toEqual(["send", "confirm", "send", "confirm", "verify", "verify"]);
   });
 });

@@ -30,6 +30,36 @@ rewards 1.5.0). Breaking for 1.x consumers; 1.x stays on `release/1.x` for v5.1 
 
 ## Unreleased
 
+### 2026-12-02: atomic deploy keeps the seed transaction's log under the 10 KB cap
+
+- FIX: `buildAtomicDeploy` (`layout: "auto"`) no longer puts every ATA creation next to `seed_liquidity`. A
+  transaction log is cut at 10,000 B and the seed's `LiquidityAddedV2` is the deploy's last line: on mainnet n = 3
+  deploys hit the cap inside the seed, n = 6 xStocks deploys before it, and the indexer lost those seeds. The seed
+  transaction's estimated log must now stay within `SEED_LOG_BUDGET` = 9,000 B; vault ATA creations move into an
+  earlier transaction as needed, `initialize_pool` + seed stay atomic wherever a layout allows.
+- NEW layout `split` (`DeployLayout`): [vault ATAs] [init + LP ATA + seed (+ pause)], no lookup table — typically
+  n = 3–5. Auto order: `single` → `split` → `alt-1` (the vault ATAs the budget needs spilled next to the ALT) →
+  `alt-2` (the vault ATAs the budget needs placed after `initialize_pool` in tx2). In every multi-transaction layout
+  `initialize_pool` is in tx2 and the seed (+ pause, + Jito marker) in the last transaction; at most 3
+  transactions. `sendAtomicDeploy` lands the split vault-ATA transaction first without a slot wait;
+  `bundleTransactions` returns the init + seed transaction alone; `poolTxCount` 1, `vaultAtasInTx1` = n.
+- Fallback: when no layout meets the budget (hook code in the seed: native add-liquidity callbacks, an armed
+  transfer hook) the budget-free `single` → `alt-1` → `alt-2` search of before runs, so nothing that built before
+  stops building. A deploy with a native hook (it runs OnRegister in `initialize_pool`, an unknown log) keeps the
+  layouts of before too and reports `estimatedSeedTxLogBytes: Infinity`. Explicit `layout: "single" | "alt"` ignore
+  the budget. `allowSplit: false` still forbids only `alt-2`.
+- NEW result fields `estimatedSeedTxLogBytes` (`Infinity` = unknown hook logs) and `seedLogBudgetExceeded`.
+- NEW estimator (upper bound, pure): `estimateDeployLogBytes(deploy, txShape)`, `initializePoolLogBytes`,
+  `seedLiquidityLogBytes`, `setSwapsEnabledLogBytes`, `cofferEventBytes` (Borsh size of any coffer-pool event from the
+  IDL), `programDataLogBytes`; constants `SOLANA_LOG_LIMIT`, `SEED_LOG_BUDGET`, `COMPUTE_BUDGET_LOG_BYTES` (121),
+  `ATA_CREATE_LOG_BYTES` (1,350), `INIT_POOL_RUNTIME_LOG_BYTES` (2,100), `PREFUNDED_ACCOUNT_LOG_BYTES` (200). Event
+  lines are exact; every other line is a mainnet measurement rounded up. Calibrated in
+  `tests/v61-deploy-log-budget.test.ts` against four landed deploys and three deploys simulated on mainnet
+  (`tests/fixtures/deploy-logs`): ≥ every measured instruction, ≤ +10 % (SPL Token p-token ATAs: +24 %).
+- FIX: `INIT_POOL_TRACE` 9 → 10 (the LP mint's `TransferFeeConfig` initialization CPI was not counted); a pool or
+  LP-mint address that already holds lamports adds 2 trace slots each (Transfer + Allocate + Assign instead of
+  CreateAccount).
+
 ### 2026-11-23: dead-code removal, helper-account recovery, priced LP supply, plan commitment v2 (contracts `v6.1` working tree on `e545874`)
 
 - IDLs re-synced from `contracts-v6.1/idl` (== `target/idl`; coffer_pool `ee6863f9…`, protocol_admin `fbb98b89…`,

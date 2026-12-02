@@ -21,21 +21,55 @@
  * ## Layouts (chosen automatically, smallest first)
  *
  * ```text
- *   single   [tx1 = init + ATAs + seed (+pause)]                 N ≤ 3 (max metadata: N ≤ 2)
- *   alt-1    [tx1 = ALT create+extend (+spilled vault ATAs)]
- *            [tx2 = init + ATAs + seed (+pause)]                 N ≤ 8
- *   alt-2    [tx1 = ALT] [tx2 = init (+spilled vault ATAs)]
- *            [tx3 = ATAs + seed (+pause)]                        N = 9, 10
+ *   single   [tx1 = init + vault ATAs + LP ATA + seed (+pause)]        n = 2
+ *   split    [tx1 = vault ATAs]
+ *            [tx2 = init + LP ATA + seed (+pause)]                     n = 3 … 5
+ *   alt-1    [tx1 = ALT create+extend (+ spilled vault ATAs)]
+ *            [tx2 = init + other ATAs + seed (+pause)]                 n = 5 … 7
+ *   alt-2    [tx1 = ALT] [tx2 = init + spilled vault ATAs]
+ *            [tx3 = other ATAs + seed (+pause)]                        n = 7 … 10
  * ```
  *
- * `single` is a plain transaction with no Address Lookup Table. Above that
+ * (Typical ranges under the seed log budget; LP metadata length, a priority
+ * fee, the Jito marker, a paused launch and the token programs move them.)
+ * `single` and `split` are plain transactions with no Address Lookup Table:
+ * a vault ATA depends on neither the pool account nor a table, so `split`
+ * creates them first and keeps `initialize_pool` + seed atomic. Above that
  * the static key array alone exceeds the 1232-byte packet, so an ALT is
  * created in tx1 with the DETERMINISTIC addresses of the pool, LP mint,
  * vaults and user accounts (none has to exist yet). An ALT cannot be
  * referenced in the slot it was extended, so tx1 must land one slot before
  * the rest — `sendAtomicDeploy` waits. All transactions share one
  * blockhash (valid 150 slots) and `wallet.signAllTransactions(txs)` is one
- * popup.
+ * popup. Every multi-transaction layout puts `initialize_pool` in the SECOND
+ * transaction and the seed (+ pause) in the LAST one: a sender lands tx1,
+ * then the rest in order, and verifies the pool right after tx2.
+ *
+ * ## Seed log budget
+ *
+ * The runtime keeps 10,000 bytes of a transaction's log
+ * (`SOLANA_LOG_LIMIT`); the line that would cross the cap becomes
+ * `Log truncated` and every later line is lost. Coffer events exist only as
+ * `Program data:` lines and the seed's `LiquidityAddedV2` is the deploy's
+ * last one, so a seed transaction that also creates every ATA loses it
+ * first: a new ATA logs 1.1–1.35 KB (Token-2022 with a permanent delegate,
+ * e.g. xStocks, the most), `initialize_pool` 2.9–4.1 KB, the seed 1.3–4.2 KB.
+ * Mainnet, 2026-11: n = 3 deploys reached the cap inside the seed, n = 6
+ * xStocks deploys before it started, and the indexer missed the seeds.
+ * `layout: "auto"` therefore keeps the seed transaction's estimated log
+ * (`estimateDeployLogBytes`: event lines exact from the IDL, every other
+ * line measured on mainnet and rounded up) within `SEED_LOG_BUDGET` = 9,000
+ * B by moving vault ATA creations into an earlier transaction — tx1 in
+ * `split` / alt-1, next to `initialize_pool` in alt-2 (init first, so its
+ * own events lead that log) — and takes the first of single → split →
+ * alt-1 → alt-2 that fits, the fewest moved ATAs first. When hook code runs
+ * in the seed (native add-liquidity callbacks, an armed transfer hook) no
+ * layout has a bounded seed log: the search falls back to the budget-free
+ * single → alt-1 → alt-2 of before and the result reports
+ * `seedLogBudgetExceeded`. A native hook without seed callbacks still runs
+ * `OnRegister` inside `initialize_pool`, so the budget puts init in its own
+ * transaction (alt-2). Explicit `layout: "single" | "alt"` ignore the
+ * budget; every result reports `estimatedSeedTxLogBytes`.
  *
  * ## Launch invariants (why the split layouts are safe)
  *
@@ -61,8 +95,9 @@
  *   ~30 addresses before tx1 passes 1232 B; the builder packs the largest
  *   prefix that fits and lets the rest stay static.
  * - `MAX_INSTRUCTION_TRACE_LENGTH = 64` counts CPIs: an idempotent ATA
- *   creation is 5, `initialize_pool` is 9 (T1 metadata CPIs), the seed is
- *   `2 + n`. The builder spills the MINIMUM number of vault ATA creations
+ *   creation is 5, `initialize_pool` is 10 (T1 metadata CPIs + the LP
+ *   transfer-fee config), the seed is `2 + n`. The builder spills the
+ *   MINIMUM number of vault ATA creations the trace and log budgets allow
  *   into an earlier transaction.
  * - The ALT is deliberately NOT frozen: a deploy that fails after tx1 can
  *   deactivate + close it and recover the rent.
@@ -80,11 +115,14 @@
  * ## Jito bundles
  *
  * When submitting through a block engine, bundle ONLY the pool
- * transactions (`transactions.slice(layout === "single" ? 0 : 1)`): the ALT
- * creation transaction cannot share a bundle with them (the table must be
- * extended one slot earlier), so land tx1 over RPC first, wait a slot, then
- * bundle the rest with `jitoDontFront: true`. Fall back to
- * `sendAtomicDeploy` over plain RPC when the block engine is unavailable.
+ * transactions (`bundleTransactions` = `transactions.slice(layout ===
+ * "single" ? 0 : 1)`): the ALT creation transaction cannot share a bundle
+ * with them (the table must be extended one slot earlier), so land tx1 over
+ * RPC first, wait a slot, then bundle the rest with `jitoDontFront: true`.
+ * `split` follows the same rule: land its vault-ATA transaction over RPC,
+ * then bundle the init + seed transaction alone (the marker requires the
+ * seed transaction to lead its bundle). Fall back to `sendAtomicDeploy`
+ * over plain RPC when the block engine is unavailable.
  */
 
 import { randomBytes } from "crypto";
@@ -116,9 +154,11 @@ import type {
   AtomicDeployResult,
   DeployLayout,
   ExpectedPoolIdentity,
+  LpMetadataArgs,
   SendDeployResult,
 } from "../types/tx-v61";
-import { validateLpMetadata } from "../utils/lpMetadata";
+import { COFFER_POOL_IDL } from "../idl";
+import { byteLength, validateLpMetadata } from "../utils/lpMetadata";
 import { requireHookSlice, validateHookConfig } from "../utils/hooks";
 import { validateTransferMintSnapshot } from "../parsers/mintAccount";
 import { tokenTransferBlockers, unsupportedMintExtensions } from "../utils/extensions";
@@ -147,13 +187,16 @@ export const TRACE_BUDGET = 62;
 export const ATA_CREATE_TRACE = 5;
 
 /**
- * Trace slots `initialize_pool` costs (v6.1, T1): itself, the pool
- * account's `CreateAccount`, the LP mint's `CreateAccount` +
- * `MetadataPointer::Initialize` + `InitializeMint2`, the rent top-up
- * `Transfer`, then `TokenMetadata::Initialize`, `UpdateField("pool")` and
- * `UpdateAuthority(None)`.
+ * Trace slots `initialize_pool` costs (v6.1, T1 + LP transfer fee): itself,
+ * the pool account's `CreateAccount`, the LP mint's `CreateAccount` +
+ * `TransferFeeConfig::Initialize` + `MetadataPointer::Initialize` +
+ * `InitializeMint2`, the rent top-up `Transfer`, then
+ * `TokenMetadata::Initialize`, `UpdateField("pool")` and
+ * `UpdateAuthority(None)`. A pool or LP-mint address that already holds
+ * lamports costs 2 more each (`Transfer` + `Allocate` + `Assign` instead of
+ * `CreateAccount`); the builder adds them when it sees one.
  */
-export const INIT_POOL_TRACE = 9;
+export const INIT_POOL_TRACE = 10;
 
 /** Trace slots `seed_liquidity` costs: itself, n `transfer_checked`, one `mint_to`. */
 export const seedTrace = (n: number): number => 2 + n;
@@ -242,6 +285,193 @@ export function randomPoolId(): BN {
   return new BN(randomBytes(8), "le");
 }
 
+// ─── Log budget ──────────────────────────────────────────────────────────────
+//
+// Upper bounds of what the deploy's instructions log. Event lines are exact
+// (Borsh size from the shipped IDL → base64); every other line comes from
+// mainnet logs, sized for the widest program id (44 chars) and compute-unit
+// counters, so the estimate never falls below the real log of the same
+// instructions.
+
+/**
+ * Per-transaction log cap of mainnet validators and RPC nodes
+ * (`--log-messages-bytes-limit` default): the line that would reach it
+ * becomes `Log truncated` and every later line is dropped.
+ */
+export const SOLANA_LOG_LIMIT = 10_000;
+
+/**
+ * Bytes the estimated log of the transaction carrying `seed_liquidity` may
+ * take (`layout: "auto"`). The 1,000 B below `SOLANA_LOG_LIMIT` absorb what
+ * the build cannot see: lamports an observer sends to a not-yet-created
+ * account between the deploy's transactions turn its `CreateAccount` into
+ * `Transfer` + `Allocate` + `Assign` (+200 B per account).
+ */
+export const SEED_LOG_BUDGET = 9_000;
+
+/** One ComputeBudget instruction: `invoke [1]` + `success` (a builtin logs nothing else). */
+export const COMPUTE_BUDGET_LOG_BYTES = 121;
+
+/**
+ * One `CreateIdempotent` that creates its account (every ATA of a deploy is
+ * new: the pool PDA and the LP mint are). Mainnet: Token-2022 1,233 B,
+ * Token-2022 with a permanent delegate (xStocks, PYUSD) 1,337 B (+104 B
+ * "Warning: Mint has a permanent delegate…"), SPL Token (p-token) 1,092 B
+ * (the pre-p-token program logs every `Instruction:` and "Please upgrade
+ * to SPL Token 2022 for immutable owner support", ≈ 1,310 B); +4 B under a
+ * 7-digit compute-unit limit.
+ */
+export const ATA_CREATE_LOG_BYTES = 1_350;
+
+/**
+ * `initialize_pool` lines other than its two events: invoke,
+ * `Instruction: InitializePool`, consumed, success and the ten CPIs of
+ * `INIT_POOL_TRACE`. 2,057 B on mainnet for n = 3 and n = 6 alike (the
+ * handler's CPIs do not depend on n); rounded up for wider counters.
+ */
+export const INIT_POOL_RUNTIME_LOG_BYTES = 2_100;
+
+/** Two more System Program frames (`Transfer` / `Allocate` / `Assign` instead of `CreateAccount`, 99 B each) for an address that already holds lamports. */
+export const PREFUNDED_ACCOUNT_LOG_BYTES = 200;
+
+/** `Program <id> invoke [d]` + `Program <id> consumed <x> of <y> compute units` + `Program <id> success`, `y` ≤ 1,400,000. */
+const frameLogBytes = (programIdLen: number, consumedDigits: number): number =>
+  (8 + programIdLen + 11) + (8 + programIdLen + 10 + consumedDigits + 4 + 7 + 14) + (8 + programIdLen + 8);
+/** A top-level coffer-pool frame: the program id may take 44 chars, its counters 7 digits. */
+const POOL_FRAME_LOG_BYTES = frameLogBytes(44, 7);
+/** A token / memo program CPI frame (43-char ids, ≤ 99,999 CU). */
+const TOKEN_CPI_FRAME_LOG_BYTES = frameLogBytes(43, 5);
+const logLine = (message: string): number => "Program log: ".length + message.length;
+/** `invoke_memo_if_required` logs `Memo (len 20): "coffer-pool-transfer"`. */
+const MEMO_CPI_LOG_BYTES = TOKEN_CPI_FRAME_LOG_BYTES + logLine('Memo (len 20): "coffer-pool-transfer"');
+
+/** `Program data: <base64>` carrying a `payloadBytes`-byte event (discriminator included). */
+export function programDataLogBytes(payloadBytes: number): number {
+  return "Program data: ".length + 4 * Math.ceil(payloadBytes / 3);
+}
+
+type IdlFieldType = string | { vec?: IdlFieldType; option?: IdlFieldType; array?: [IdlFieldType, number]; defined?: string | { name: string } };
+interface IdlStructLike { name: string; type: { kind: string; fields?: Array<{ name: string; type: IdlFieldType }> } }
+
+const BORSH_PRIMITIVE_BYTES: Record<string, number> = {
+  bool: 1, u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, f32: 4, u64: 8, i64: 8, f64: 8, u128: 16, i128: 16, pubkey: 32,
+};
+
+/**
+ * Borsh size of a coffer-pool event as `emit!` writes it: the 8-byte
+ * discriminator plus the fields, walked from the shipped IDL. Every `vec` /
+ * `bytes` holds `vecLen` items (event vectors are `token_count` long), every
+ * `string` takes the UTF-8 length of `strings[field]`, an `option` counts
+ * as `Some`. Throws for an unknown event or a missing string.
+ */
+export function cofferEventBytes(event: string, vecLen: number, strings: Record<string, string> = {}): number {
+  const idl = COFFER_POOL_IDL as unknown as { events: { name: string }[]; types: IdlStructLike[] };
+  if (!idl.events.some((e) => e.name === event)) throw new Error(`coffer_pool IDL has no event ${event}`);
+  const struct = (name: string): number => {
+    const def = idl.types.find((t) => t.name === name);
+    if (!def || def.type.kind !== "struct" || !def.type.fields) throw new Error(`coffer_pool IDL has no struct ${name}`);
+    return def.type.fields.reduce((sum, f) => sum + size(f.type, f.name), 0);
+  };
+  const size = (type: IdlFieldType, field: string): number => {
+    if (typeof type === "string") {
+      if (type in BORSH_PRIMITIVE_BYTES) return BORSH_PRIMITIVE_BYTES[type];
+      if (type === "bytes") return 4 + vecLen;
+      if (type === "string") {
+        const value = strings[field];
+        if (value === undefined) throw new Error(`event field ${field} is a string: pass its value`);
+        return 4 + byteLength(value);
+      }
+    } else if (type.vec !== undefined) return 4 + vecLen * size(type.vec, field);
+    else if (type.option !== undefined) return 1 + size(type.option, field);
+    else if (type.array !== undefined) return type.array[1] * size(type.array[0], field);
+    else if (type.defined !== undefined) return struct(typeof type.defined === "string" ? type.defined : type.defined.name);
+    throw new Error(`unsupported IDL type ${JSON.stringify(type)} in event ${event}`);
+  };
+  return 8 + struct(event);
+}
+
+/**
+ * Upper bound of the `initialize_pool` log: `INIT_POOL_RUNTIME_LOG_BYTES`
+ * (+ `PREFUNDED_ACCOUNT_LOG_BYTES` per pool / LP-mint address that already
+ * holds lamports) + the `PoolInitializedV2` and `LpTransferFeeUpdated`
+ * lines, exact. `Infinity` with a native hook: `OnRegister` runs the hook
+ * program, whose logs are unknown.
+ */
+export function initializePoolLogBytes(p: { tokenCount: number; lpMetadata: LpMetadataArgs; hooked?: boolean; prefundedAccounts?: number }): number {
+  if (p.hooked) return Infinity;
+  const strings = { lp_name: p.lpMetadata.name, lp_symbol: p.lpMetadata.symbol, lp_uri: p.lpMetadata.uri };
+  return INIT_POOL_RUNTIME_LOG_BYTES + PREFUNDED_ACCOUNT_LOG_BYTES * (p.prefundedAccounts ?? 0) +
+    programDataLogBytes(cofferEventBytes("PoolInitializedV2", p.tokenCount, strings)) +
+    programDataLogBytes(cofferEventBytes("LpTransferFeeUpdated", p.tokenCount));
+}
+
+/**
+ * Upper bound of the `seed_liquidity` log: invoke, `Instruction:
+ * SeedLiquidity`, consumed, success; one `TransferChecked` CPI per funded
+ * leg (default: every slot) and a memo CPI ahead of each of `memoLegs`; the
+ * LP `MintTo`; the `LiquidityAddedV2` line (exact, always the last line
+ * before consumed / success). `Infinity` when hook code runs in the seed
+ * (native add-liquidity callbacks or an armed Token-2022 transfer hook on a
+ * funded leg).
+ */
+export function seedLiquidityLogBytes(p: { tokenCount: number; fundedLegs?: number; memoLegs?: number; hooked?: boolean }): number {
+  if (p.hooked) return Infinity;
+  const funded = p.fundedLegs ?? p.tokenCount;
+  return POOL_FRAME_LOG_BYTES + logLine("Instruction: SeedLiquidity") +
+    funded * (TOKEN_CPI_FRAME_LOG_BYTES + logLine("Instruction: TransferChecked")) +
+    (p.memoLegs ?? 0) * MEMO_CPI_LOG_BYTES +
+    TOKEN_CPI_FRAME_LOG_BYTES + logLine("Instruction: MintTo") +
+    programDataLogBytes(cofferEventBytes("LiquidityAddedV2", p.tokenCount));
+}
+
+/** Upper bound of the `set_swaps_enabled` log, its `SwapsEnabledUpdatedV2` line included. */
+export function setSwapsEnabledLogBytes(): number {
+  return POOL_FRAME_LOG_BYTES + logLine("Instruction: SetSwapsEnabled") + programDataLogBytes(cofferEventBytes("SwapsEnabledUpdatedV2", 0));
+}
+
+/** Deploy-wide inputs of `estimateDeployLogBytes`. */
+export interface DeployLogParams {
+  tokenCount: number;
+  lpMetadata: LpMetadataArgs;
+  /** Non-zero seed amounts (default: every slot). */
+  fundedLegs?: number;
+  /** Seed legs that invoke the memo program first (memo-required destinations). */
+  memoLegs?: number;
+  /** A native hook is configured: `initialize_pool` runs `OnRegister`. */
+  registrationHook?: boolean;
+  /** Hook code runs in the seed (native add-liquidity callbacks, armed transfer hooks). */
+  seedHooks?: boolean;
+  /** Pool / LP-mint addresses that already hold lamports (0..2). */
+  prefundedAccounts?: number;
+}
+
+/** The deploy instructions one transaction carries. */
+export interface DeployTxLogShape {
+  computeBudgetIxs?: number;
+  initializePool?: boolean;
+  /** Creating `CreateIdempotent` instructions (vault ATAs and the creator's LP ATA). */
+  ataCreates?: number;
+  seedLiquidity?: boolean;
+  setSwapsEnabled?: boolean;
+}
+
+/**
+ * Upper bound of the log bytes of one deploy transaction — compare it with
+ * `SOLANA_LOG_LIMIT` / `SEED_LOG_BUDGET`. Pure. `Infinity` when the
+ * transaction runs hook code (unknown logs).
+ */
+export function estimateDeployLogBytes(deploy: DeployLogParams, tx: DeployTxLogShape): number {
+  return (tx.computeBudgetIxs ?? 0) * COMPUTE_BUDGET_LOG_BYTES +
+    (tx.initializePool
+      ? initializePoolLogBytes({ tokenCount: deploy.tokenCount, lpMetadata: deploy.lpMetadata, hooked: deploy.registrationHook, prefundedAccounts: deploy.prefundedAccounts })
+      : 0) +
+    (tx.ataCreates ?? 0) * ATA_CREATE_LOG_BYTES +
+    (tx.seedLiquidity
+      ? seedLiquidityLogBytes({ tokenCount: deploy.tokenCount, fundedLegs: deploy.fundedLegs, memoLegs: deploy.memoLegs, hooked: deploy.seedHooks })
+      : 0) +
+    (tx.setSwapsEnabled ? setSwapsEnabledLogBytes() : 0);
+}
+
 function dedupe(keys: PublicKey[]): PublicKey[] {
   const seen = new Set<string>();
   const out: PublicKey[] = [];
@@ -256,21 +486,23 @@ function dedupe(keys: PublicKey[]): PublicKey[] {
 
 // ─── Builder ─────────────────────────────────────────────────────────────────
 
+/** Byte offset of `decimals` in an SPL / Token-2022 `Mint` account. */
+const MINT_DECIMALS_OFFSET = 44;
+
 /**
  * Build the one-approval pool deploy: `initialize_pool (+ LP metadata)` +
  * ATAs + `seed_liquidity` [+ `set_swaps_enabled(false)`], as ONE
- * transaction when it fits and the minimal number otherwise. Transactions
- * are returned unsigned and share one blockhash, so the caller signs them
- * together in a single `signAllTransactions` prompt and lands them with
- * `sendAtomicDeploy`.
+ * transaction when it fits and the minimal number otherwise — in
+ * `layout: "auto"` the smallest layout whose seed transaction keeps its
+ * estimated log within `SEED_LOG_BUDGET` (see "Seed log budget" above).
+ * Transactions are returned unsigned and share one blockhash, so the caller
+ * signs them together in a single `signAllTransactions` prompt and lands
+ * them with `sendAtomicDeploy`.
  *
  * @throws on inconsistent arrays, an existing pool PDA, an invalid config,
  *   invalid LP metadata, a non-Token-2022 LP program, an invalid hook
  *   config, or when no layout fits the packet / trace limits.
  */
-/** Byte offset of `decimals` in an SPL / Token-2022 `Mint` account. */
-const MINT_DECIMALS_OFFSET = 44;
-
 export async function buildAtomicDeploy(
   cfg: CofferConfig,
   connection: DeployBuildConnection | Connection,
@@ -376,6 +608,9 @@ export async function buildAtomicDeploy(
       throw new Error(`${what} address ${addr.toBase58()} is occupied by a foreign account; choose another pool_id`);
     }
   }
+  // Each pre-funded address costs `initialize_pool` two more System frames.
+  const prefundedAccounts = [existingPool, existingLpMint].filter((info) => !!info).length;
+  const initTrace = INIT_POOL_TRACE + 2 * prefundedAccounts;
   if (!configInfo || !configInfo.owner.equals(programId)) throw new Error("Invalid pool config owner or missing config");
   if (configInfo.data.length !== POOL_CONFIG_LEN || !configInfo.data.subarray(0, 8).equals(POOL_CONFIG_DISCRIMINATOR)) {
     throw new Error("Invalid pool config layout");
@@ -515,23 +750,53 @@ export async function buildAtomicDeploy(
     computeBudgetInTx2: boolean;
   };
 
+  // ── Log estimate ────────────────────────────────────────────────────────
+  const logDeploy: DeployLogParams = {
+    tokenCount: n, lpMetadata, fundedLegs: legs.length, memoLegs: memoTrace,
+    registrationHook: hasRegistrationHook, seedHooks: hasSeedHooks, prefundedAccounts,
+  };
+  /** Estimated log of one deploy transaction; `Infinity` for an instruction the estimate does not model. */
+  const txLogBytes = (ixs: TransactionInstruction[]): number => {
+    const shape = { computeBudgetIxs: 0, ataCreates: 0, initializePool: false, seedLiquidity: false, setSwapsEnabled: false };
+    for (const ix of ixs) {
+      if (ix === initIx) shape.initializePool = true;
+      else if (ix === seedIx) shape.seedLiquidity = true;
+      else if (tailIxs.includes(ix)) shape.setSwapsEnabled = true;
+      else if (ix.programId.equals(ComputeBudgetProgram.programId)) shape.computeBudgetIxs++;
+      else if (ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) shape.ataCreates++;
+      else return Infinity;
+    }
+    return estimateDeployLogBytes(logDeploy, shape);
+  };
+
   // ── Layout search ───────────────────────────────────────────────────────
   //
-  // Pass 0 — a single transaction without any lookup table.
-  // Pass 1 — ALT in tx1 (+ spilled vault ATAs), everything else in tx2.
-  // Pass 2 — ALT in tx1, init (+ spilled vault ATAs) in tx2, ATAs + seed
-  //          (+ pause) in tx3.
-  const bestLayout = await (async (): Promise<Built | null> => {
-    const seedTopLevel = (atas: number, withCb: boolean) => atas + 2 /* init + seed */ + tailIxs.length + extraCb(withCb);
-    const seedTraceOf = (atas: number, withCb: boolean, withInit: boolean) =>
-      (withInit ? INIT_POOL_TRACE : 0) + ATA_CREATE_TRACE * atas + seedTrace(n) + ((hasSeedHooks || (withInit && hasRegistrationHook)) ? externalTrace : 0) + memoTrace + tailIxs.length + extraCb(withCb);
+  // Pass 0  — a single transaction without any lookup table.
+  // Pass 0b — (log-budgeted search only) the vault ATAs in tx1, init + LP
+  //           ATA + seed (+ pause) in tx2; no lookup table.
+  // Pass 1  — ALT in tx1 (+ spilled vault ATAs), everything else in tx2.
+  // Pass 2  — ALT in tx1, init (+ spilled vault ATAs) in tx2, ATAs + seed
+  //           (+ pause) in tx3.
+  //
+  // `logBudget` (auto mode): every pass also requires the seed transaction's
+  // estimated log ≤ the budget. `null`: the search as it was before the
+  // budget existed — explicit layouts, and the auto fallback when no layout
+  // meets the budget.
+  const cbChoices = jitoDontFront ? [true] : [true, false];
+  const seedTopLevel = (atas: number, withCb: boolean) => atas + 2 /* init + seed */ + tailIxs.length + extraCb(withCb);
+  const seedTraceOf = (atas: number, withCb: boolean, withInit: boolean) =>
+    (withInit ? initTrace : 0) + ATA_CREATE_TRACE * atas + seedTrace(n) + ((hasSeedHooks || (withInit && hasRegistrationHook)) ? externalTrace : 0) + memoTrace + tailIxs.length + extraCb(withCb);
+
+  const searchLayouts = async (logBudget: number | null): Promise<Built | null> => {
+    const fitsLog = (ixs: TransactionInstruction[]) => logBudget === null || txLogBytes(ixs) <= logBudget;
 
     if (layoutMode !== "alt") {
-      for (const withCb of jitoDontFront ? [true] : [true, false]) {
+      for (const withCb of cbChoices) {
         const atas = n + 1;
         if (seedTraceOf(atas, withCb, true) > TRACE_BUDGET) continue;
         if (!withCb && !defaultBudgetCovers(seedTopLevel(atas, withCb))) continue;
         const ixs = [...budgetIxs(withCb, jitoDontFront), initIx, ...vaultAtaIxs, lpAtaIx, seedIx, ...tailIxs];
+        if (!fitsLog(ixs)) continue;
         const msg = new TransactionMessage({ payerKey: payer, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message();
         const size = v0WireSize(msg);
         if (size > SOLANA_TX_LIMIT) continue;
@@ -552,16 +817,50 @@ export async function buildAtomicDeploy(
       if (layoutMode === "single") return null;
     }
 
+    // Pass 0b — split: the vault ATAs need neither the pool nor a table, so
+    // they go first and `initialize_pool` + seed stay atomic in tx2.
+    if (logBudget !== null) {
+      const ixs1 = [...vaultAtaIxs];
+      const trace1 = ATA_CREATE_TRACE * n;
+      const msg1 = new TransactionMessage({ payerKey: payer, recentBlockhash: blockhash, instructions: ixs1 }).compileToV0Message();
+      const size1 = v0WireSize(msg1);
+      const tx1Fits = trace1 <= TRACE_BUDGET && size1 <= SOLANA_TX_LIMIT;
+      for (const withCb of tx1Fits ? cbChoices : []) {
+        const trace2 = seedTraceOf(1 /* LP ATA */, withCb, true);
+        if (trace2 > TRACE_BUDGET) continue;
+        if (!withCb && !defaultBudgetCovers(seedTopLevel(1, withCb))) continue;
+        const ixs2 = [...budgetIxs(withCb, jitoDontFront), initIx, lpAtaIx, seedIx, ...tailIxs];
+        if (!fitsLog(ixs2)) continue;
+        const msg2 = new TransactionMessage({ payerKey: payer, recentBlockhash: blockhash, instructions: ixs2 }).compileToV0Message();
+        const size2 = v0WireSize(msg2);
+        if (size2 > SOLANA_TX_LIMIT) continue;
+        if (withCb && size2 > SOLANA_TX_LIMIT - SIZE_HEADROOM) continue;
+        return {
+          layout: "split",
+          transactions: [new VersionedTransaction(msg1), new VersionedTransaction(msg2)],
+          instructions: [ixs1, ixs2],
+          altAddress: null,
+          altAddresses: [],
+          txSizes: [size1, size2],
+          traces: [trace1, trace2],
+          accountCount: Math.max(v0AccountCount(msg1), v0AccountCount(msg2)),
+          vaultAtasInTx1: n,
+          computeBudgetInTx2: withCb,
+        };
+      }
+    }
+
     if (recentSlot === undefined) recentSlot = await connection.getSlot("finalized");
 
     // Pass 1 — two transactions (init + ATAs + seed together in tx2).
     for (let spill = 0; spill <= n; spill++) {
-      for (const withCb of jitoDontFront ? [true] : [true, false]) {
+      for (const withCb of cbChoices) {
         const ataInTx2 = n + 1 - spill;
         const trace2 = seedTraceOf(ataInTx2, withCb, true);
         if (trace2 > TRACE_BUDGET) continue;
         if (!withCb && !defaultBudgetCovers(seedTopLevel(ataInTx2, withCb))) continue;
         const ixs2 = [...budgetIxs(withCb, jitoDontFront), initIx, ...vaultAtaIxs.slice(spill), lpAtaIx, seedIx, ...tailIxs];
+        if (!fitsLog(ixs2)) continue;
         const c = compileAgainstAlt(spill, [ixs2]);
         if (!c) continue;
         if (withCb && c.sizes[0] > SOLANA_TX_LIMIT - SIZE_HEADROOM) continue;
@@ -583,10 +882,11 @@ export async function buildAtomicDeploy(
 
     // Pass 2 — three transactions: `initialize_pool` gets its own packet
     // (tx2, with the vault ATAs the seed transaction cannot afford
-    // trace-wise), ATAs + seed (+ pause) follow in tx3.
+    // trace-wise or log-wise), ATAs + seed (+ pause) follow in tx3. tx2
+    // carries init FIRST, so its events lead its log whatever follows.
     for (let spill = 0; spill <= n; spill++) {
-      for (const withCb of jitoDontFront ? [true] : [true, false]) {
-        const trace2 = INIT_POOL_TRACE + (hasRegistrationHook ? externalTrace : 0) + ATA_CREATE_TRACE * spill + extraCb(withCb);
+      for (const withCb of cbChoices) {
+        const trace2 = initTrace + (hasRegistrationHook ? externalTrace : 0) + ATA_CREATE_TRACE * spill + extraCb(withCb);
         const ataInTx3 = n + 1 - spill;
         const trace3 = seedTraceOf(ataInTx3, withCb, false);
         if (trace2 > TRACE_BUDGET || trace3 > TRACE_BUDGET) continue;
@@ -594,6 +894,7 @@ export async function buildAtomicDeploy(
         if (!withCb && !defaultBudgetCovers(topLevel3)) continue;
         const ixs2 = [...budgetIxs(withCb, false), initIx, ...vaultAtaIxs.slice(0, spill)];
         const ixs3 = [...budgetIxs(withCb, jitoDontFront), ...vaultAtaIxs.slice(spill), lpAtaIx, seedIx, ...tailIxs];
+        if (!fitsLog(ixs3)) continue;
         const c = compileAgainstAlt(0, [ixs2, ixs3]);
         if (!c) continue;
         return {
@@ -611,7 +912,22 @@ export async function buildAtomicDeploy(
       }
     }
     return null;
-  })();
+  };
+
+  // Auto: the smallest layout whose seed transaction meets the log budget;
+  // none (hook code in the seed, or nothing fits the packet / trace limits
+  // under the budget) → the budget-free search, so nothing that built before
+  // the budget existed stops building. The seed (+ pause) alone bounds every
+  // layout's seed transaction from below: past the budget, skip straight on.
+  // A native hook runs OnRegister inside `initialize_pool` (unknown log):
+  // such deploys keep the layouts they had (init and seed together where
+  // they fit) rather than being moved to a three-transaction `alt-2` — the
+  // result reports the unknown estimate, and an indexer reads a cut seed
+  // from its instructions anyway.
+  const budgeted = layoutMode === "auto" && !hasRegistrationHook && txLogBytes([seedIx, ...tailIxs]) <= SEED_LOG_BUDGET
+    ? await searchLayouts(SEED_LOG_BUDGET)
+    : null;
+  const bestLayout = budgeted ?? await searchLayouts(null);
 
   if (!bestLayout) {
     throw new Error(
@@ -677,6 +993,7 @@ export async function buildAtomicDeploy(
   }
 
   const txSizes = bestLayout.txSizes;
+  const estimatedSeedTxLogBytes = txLogBytes(bestLayout.instructions[bestLayout.instructions.length - 1]);
   const result: AtomicDeployResult = {
     transactions: bestLayout.transactions,
     instructions: bestLayout.instructions,
@@ -703,6 +1020,8 @@ export async function buildAtomicDeploy(
     vaultAtasInTx1: bestLayout.vaultAtasInTx1,
     computeBudgetInTx2: bestLayout.computeBudgetInTx2,
     swapsEnabledAtLaunch,
+    estimatedSeedTxLogBytes,
+    seedLogBudgetExceeded: estimatedSeedTxLogBytes > SEED_LOG_BUDGET,
   };
   if (jitoDontFront) assertDontFrontReadOnly(result.transactions[result.transactions.length - 1]);
   return result;
@@ -726,13 +1045,16 @@ export function assertDontFrontReadOnly(tx: VersionedTransaction): void {
 /**
  * Land a signed `[tx]`, `[tx1, tx2]` or `[tx1, tx2, tx3]` set over plain RPC.
  *
- * When the first transaction is the ALT creation it is confirmed first and
- * the sender waits for the slot to advance before submitting the rest in
- * order: an ALT is invisible to the runtime during the slot it was extended
- * in. The created pool is verified against the signed intent
+ * Every layout but `single` starts with a preparation transaction (the ALT
+ * creation in alt-1 / alt-2, the vault ATAs in split): it is confirmed
+ * first, then the rest go out in order. After an ALT the sender also waits
+ * for the slot to advance: a table is invisible to the runtime during the
+ * slot it was extended in (split references no table and does not wait).
+ * The created pool is verified against the signed intent
  * (`verifyCreatedPool`) right after the transaction carrying
- * `initialize_pool` lands — before the seed goes out in the alt-2 layout,
- * before reporting success otherwise.
+ * `initialize_pool` (always the first one after the preparation) lands —
+ * before the seed goes out in the alt-2 layout, before reporting success
+ * otherwise.
  */
 export async function sendAtomicDeploy(
   connection: DeploySendConnection | Connection,
@@ -744,17 +1066,17 @@ export async function sendAtomicDeploy(
     throw new Error(`expected 1..3 transactions, got ${signed.length}`);
   }
   const conn = connection as DeploySendConnection;
-  const hasAlt = ctx.layout ? ctx.layout !== "single" : signed.length > 1;
+  const hasPreparation = ctx.layout ? ctx.layout !== "single" : signed.length > 1;
   const confirmOpts = { blockhash: ctx.blockhash, lastValidBlockHeight: ctx.lastValidBlockHeight };
   const signatures: string[] = [];
   let first = 0;
 
-  if (hasAlt) {
+  if (hasPreparation) {
     const sig1 = await conn.sendRawTransaction(signed[0].serialize(), { skipPreflight: false });
     const confirmation1 = await conn.confirmTransaction({ signature: sig1, ...confirmOpts }, "confirmed");
     if (confirmation1.value.err) throw new Error(`Deploy preparation failed: ${JSON.stringify(confirmation1.value.err)}`);
     signatures.push(sig1);
-    await waitForNextSlot(conn);
+    if (ctx.layout !== "split") await waitForNextSlot(conn);
     first = 1;
   }
 
@@ -806,7 +1128,12 @@ export async function computeUnitsOf(
   return undefined;
 }
 
-/** The transactions to put in a Jito bundle: every pool transaction, never the ALT one. */
+/**
+ * The transactions to put in a Jito bundle: every pool transaction, never
+ * the preparation one (the ALT in alt-1 / alt-2, the vault ATAs in split) —
+ * land that over RPC first. For split the bundle is the single
+ * init + seed transaction.
+ */
 export function bundleTransactions(result: Pick<AtomicDeployResult, "transactions" | "layout">): VersionedTransaction[] {
   return result.layout === "single" ? result.transactions : result.transactions.slice(1);
 }
