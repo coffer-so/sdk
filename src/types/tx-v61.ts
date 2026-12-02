@@ -221,7 +221,14 @@ export interface ClaimAccounts {
 
 // ─── Atomic deploy (T8) ──────────────────────────────────────────────────────
 
-export type DeployLayout = "single" | "alt-1" | "alt-2";
+/**
+ * `single`: one transaction. `split`: [vault ATAs] [init + LP ATA + seed].
+ * `alt-1`: [ALT (+ vault ATAs)] [init + ATAs + seed]. `alt-2`: [ALT] [init
+ * (+ vault ATAs)] [ATAs + seed]. Every multi-transaction layout puts
+ * `initialize_pool` in the second transaction and the seed (+ pause) in the
+ * last one.
+ */
+export type DeployLayout = "single" | "split" | "alt-1" | "alt-2";
 
 /** Identity a creator actually authorised; an address / pool_id alone is insufficient (I-08). */
 export interface ExpectedPoolIdentity {
@@ -307,9 +314,19 @@ export interface AtomicDeployParams {
   swapsEnabledAtLaunch?: boolean;
   /** Add the Jito `jitodontfront…` read-only marker to the seed tx's ComputeBudget ix. Default `false`. */
   jitoDontFront?: boolean;
-  /** `"auto"` (default): single → alt-1 → alt-2. `"single"`: no ALT. `"alt"`: always an ALT. */
+  /**
+   * `"auto"` (default): the first of single → split → alt-1 → alt-2 whose
+   * seed transaction keeps its estimated log within `SEED_LOG_BUDGET`; when
+   * none does (hook code in the seed), single → alt-1 → alt-2 without the
+   * budget. `"single"`: no ALT. `"alt"`: always an ALT. The explicit modes
+   * ignore the log budget (the result still reports the estimate).
+   */
   layout?: "auto" | "single" | "alt";
-  /** Allow the alt-2 split (init in its own packet). Default `true`. */
+  /**
+   * Allow the alt-2 layout (`initialize_pool` and the seed in different
+   * transactions). Default `true`. The `split` layout keeps them together
+   * and is not affected.
+   */
   allowSplit?: boolean;
   /** CU limit for the pool transaction(s). Default scales with the token count. */
   computeUnitLimit?: number;
@@ -331,11 +348,11 @@ export interface AtomicDeployResult {
   layout: DeployLayout;
   /** 1-based index of the transaction carrying `seed_liquidity`. Always `transactions.length`. */
   seedTxIndex: 1 | 2 | 3;
-  /** Number of transactions that touch pool state (1 or 2). */
+  /** Number of transactions that touch pool state (1 or 2; 2 only in alt-2). */
   poolTxCount: 1 | 2;
   poolPda: PublicKey;
   lpMint: PublicKey;
-  /** `null` in the `single` layout. */
+  /** `null` in the `single` and `split` layouts. */
   altAddress: PublicKey | null;
   poolId: BN;
   /** Pool vault ATAs, in pool order. */
@@ -345,7 +362,7 @@ export interface AtomicDeployResult {
   /** Payer's LP ATA — created in the seed transaction. */
   userLpAccount: PublicKey;
   tokenPrograms: PublicKey[];
-  /** Addresses actually written into the ALT (empty in `single`). */
+  /** Addresses actually written into the ALT (empty in `single` and `split`). */
   altAddresses: PublicKey[];
   blockhash: string;
   lastValidBlockHeight: number;
@@ -356,11 +373,28 @@ export interface AtomicDeployResult {
   traces: number[];
   /** Max distinct account keys any transaction touches (static + table-resolved). */
   accountCount: number;
-  /** Vault ATA creations pushed out of the seed transaction (0 for small pools). */
+  /**
+   * Vault ATA creations pushed out of the seed transaction: into tx1 in
+   * `split` (all n) and `alt-1`, into tx2 next to `initialize_pool` in
+   * `alt-2`; 0 in `single`.
+   */
   vaultAtasInTx1: number;
   /** Whether the seed transaction carries an explicit `SetComputeUnitLimit`. */
   computeBudgetInTx2: boolean;
   swapsEnabledAtLaunch: boolean;
+  /**
+   * Upper bound of the seed transaction's log in bytes
+   * (`estimateDeployLogBytes`); the runtime keeps 10,000 (`SOLANA_LOG_LIMIT`)
+   * and cuts the rest, the seed's `LiquidityAddedV2` first. `Infinity` when
+   * hook code runs in that transaction (its logs are unknown).
+   */
+  estimatedSeedTxLogBytes: number;
+  /**
+   * `estimatedSeedTxLogBytes > SEED_LOG_BUDGET` (9,000): an explicit layout,
+   * or no auto layout met the budget (hooks). An indexer may then miss the
+   * seed event from a node with the default log cap.
+   */
+  seedLogBudgetExceeded: boolean;
   /** The raw instructions per transaction (what the `transactions` were compiled from). */
   instructions: TransactionInstruction[][];
 }

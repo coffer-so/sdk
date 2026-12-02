@@ -71,7 +71,7 @@ No requirement to create new program IDs is inferred from an ABI rename.
 | T5: `collect_protocol_fees` recipients MUST be the Treasury vault PDAs `[b"vault", mint]`; `register_token` cap lifted | `buildCollectProtocolFeesIx` (recipients forced, placeholders for zero-owed slots, v5 3n vs v6.1 4n ABIs), `chooseTxForm` (legacy / v0 / aux ALT) |
 | T6: `lock_range_manager` (irreversible) | builder + `PoolInfo.rangeManagerLocked` |
 | T7: deposit fee (LP haircut, ceil) / withdraw fee (per-leg payout haircut), `lock_liquidity_fees` | `applyDepositFee` / `applyWithdrawFee` / `splitExitPayout`; quotes report `depositFeeLp`, `withdrawFeeAmounts`; `DepositFeeConsumesAll` / `WithdrawFeeConsumesAll` at 100 % |
-| T8: one-approval deploy (init + ATAs + seed [+ pause]) in 1–3 transactions, Jito `jitodontfront` marker, identity verification | `buildAtomicDeploy` / `sendAtomicDeploy`, `verifyCreatedPool`, `PoolFactoryClient.buildAtomicDeploy` |
+| T8: one-approval deploy (init + ATAs + seed [+ pause]) in 1–3 transactions, Jito `jitodontfront` marker, identity verification | `buildAtomicDeploy` / `sendAtomicDeploy`, `verifyCreatedPool`, `PoolFactoryClient.buildAtomicDeploy`; layouts `single` / `split` / `alt-1` / `alt-2` chosen under the seed log budget (`SEED_LOG_BUDGET`, `estimateDeployLogBytes`, result `estimatedSeedTxLogBytes` / `seedLogBudgetExceeded`) — see [Atomic deploy layouts](#atomic-deploy-layouts-and-the-seed-log-budget-2026-12-02) |
 | T9: immutable native hooks (`HookConfig` at init; `set_hook_disabled`; `remove_liquidity_bypass_hooks`); the slice `[hook_program, HOOK_CALLER, extras…]` leads the remaining-accounts tail | `utils/hooks.ts` (config validation / encoding, slice, `requireHookSlice`, CU heuristic), `hookAccounts` on swap / add / seed / remove, `bypassHooks`, quotes take `hookFeeOverride` (clamped to `[feeMin, feeMax]`; `feeSource` reports `hook_dynamic_unknown` when the hook decides on chain) |
 | T10: sidelined slots (`actual_balance == 0`): never a swap output, no reserve payout on exit (a surge bucket still pays), `fund_sidelined_token` by the pool admin | `PoolTokenInfo.sidelined`, `no_liquidity` quotes, `buildFundSidelinedTokenIx/Tx` |
 | T12: the LP share of surge fees accrues in `surge_fees_owed[out]`; NAV = actual + surge; joins buy into the bucket, exits pay their share | `nav` / `splitDepositCredit` / `splitExitPayout`; quotes on NAV (`navBalances`, `surgeBuyIn`, `surgeOuts`); `quoteLpPriceUsd` |
@@ -251,6 +251,65 @@ transition, not authority checks, a submitted transaction or all protocol state.
 
 Package version 0.4.0 (breaking: the `concentrationFactor` rename and the
 batch-route removal).
+
+## Atomic deploy layouts and the seed log budget (2026-12-02)
+
+A transaction log is cut at 10,000 bytes (`SOLANA_LOG_LIMIT`): the line that
+would cross the cap becomes `Log truncated` and everything after it is lost.
+Pool events exist only as `Program data:` lines and the seed's
+`LiquidityAddedV2` is the last line of the deploy, so it is the first casualty.
+On mainnet an n = 3 deploy with every ATA in the seed transaction reached the
+cap inside the seed, an n = 6 xStocks deploy before the seed started, and the
+indexer lost both seeds. Measured log per instruction: ComputeBudget 121 B, a
+new ATA 1,092 B (SPL Token, p-token) / 1,233 B (Token-2022) / 1,337 B
+(Token-2022 with a permanent delegate, e.g. xStocks), `initialize_pool` 2,057 B
+plus its two events (2,893 B at n = 2, 3,369 B at n = 6), the seed 1,404 B at
+n = 2 and 1,752 B at n = 3, `set_swaps_enabled` 380 B.
+
+`buildAtomicDeploy` with `layout: "auto"` keeps the estimated log of the
+transaction that carries `seed_liquidity` within `SEED_LOG_BUDGET` = 9,000 B
+and takes the first layout that fits the packet, the instruction trace and
+that budget, moving the fewest vault ATA creations:
+
+| layout | transactions | typical n |
+| --- | --- | --- |
+| `single` | [init + vault ATAs + LP ATA + seed (+ pause)] | 2 |
+| `split` | [vault ATAs] [init + LP ATA + seed (+ pause)] | 3–5 |
+| `alt-1` | [ALT (+ spilled vault ATAs)] [init + other ATAs + seed (+ pause)] | 5–7 |
+| `alt-2` | [ALT] [init + spilled vault ATAs] [other ATAs + seed (+ pause)] | 7–10 |
+
+In every multi-transaction layout `initialize_pool` is in the second
+transaction and the seed (with the paused-launch `set_swaps_enabled(false)`
+and the `jitodontfront` marker) in the last one. `split` keeps init and seed
+atomic without a lookup table; `sendAtomicDeploy` lands its vault-ATA
+transaction first (no slot wait) and `bundleTransactions` returns the init +
+seed transaction alone, so land tx1 over RPC before a Jito bundle, as for the
+ALT layouts.
+
+The estimate (`estimateDeployLogBytes`, per instruction
+`initializePoolLogBytes` / `seedLiquidityLogBytes` / `setSwapsEnabledLogBytes`,
+`ATA_CREATE_LOG_BYTES` = 1,350, `COMPUTE_BUDGET_LOG_BYTES` = 121) never falls
+below the real log: event lines are exact (Borsh size from the IDL,
+`cofferEventBytes`, base64), every other line is the mainnet measurement
+sized for 44-character program ids and 7-digit compute-unit counters. It is
+1–10 % above every complete mainnet log in
+`tests/fixtures/deploy-logs/mainnet-deploy-logs.json` (SPL Token ATAs: 24 %).
+Hook code is unknown: an instruction that runs it estimates `Infinity`. A
+deploy with a native hook (it always registers in `initialize_pool`) or with
+hook code in the seed (add-liquidity callbacks, an armed transfer hook on a
+funded leg) is not budgeted: the builder runs the budget-free
+`single` → `alt-1` → `alt-2` search of before, so hooked deploys keep their
+layouts (init and seed together where they fit). Explicit `layout: "single"` /
+`"alt"` ignore the budget too. Every result reports `estimatedSeedTxLogBytes`
+(`Infinity` = unknown) and `seedLogBudgetExceeded`. The 1,000 bytes between
+the budget and the cap cover what the build cannot see, e.g. ~200 B per
+account someone funds with lamports between the deploy's transactions.
+`allowSplit: false` forbids only `alt-2` (init and seed in different
+transactions); `split` keeps them together.
+
+`INIT_POOL_TRACE` is 10 (the LP mint's `TransferFeeConfig` initialization was
+missing from the count), plus 2 per pool / LP-mint address that already holds
+lamports.
 
 ## Owner-devnet candidate (2026-11-02)
 
