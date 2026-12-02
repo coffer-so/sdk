@@ -95,6 +95,9 @@ describe("CofferBackendClient LP metadata routes", () => {
     await client.updateLpSymbol(poolAddress, "DSK");
     await client.updateLpDescription(poolAddress, null);
     await client.updateLpWebsite(poolAddress, "");
+    await client.updateLpTwitter(poolAddress, "https://x.com/coffer_so");
+    await client.updateLpTelegram(poolAddress, null);
+    await client.updateLpDiscord(poolAddress, "https://discord.gg/coffer");
     await client.uploadLpImage(poolAddress, "data:image/png;base64,AAAA");
     await client.removeLpImage(poolAddress);
     const admin = `https://api.example.test/api/pools/admin/${poolAddress}/lp-metadata`;
@@ -106,6 +109,9 @@ describe("CofferBackendClient LP metadata routes", () => {
       ["PUT", `${admin}/symbol`, { symbol: "DSK" }],
       ["PUT", `${admin}/description`, { description: null }],
       ["PUT", `${admin}/website`, { website: "" }],
+      ["PUT", `${admin}/twitter`, { twitter: "https://x.com/coffer_so" }],
+      ["PUT", `${admin}/telegram`, { telegram: null }],
+      ["PUT", `${admin}/discord`, { discord: "https://discord.gg/coffer" }],
       ["PUT", `${admin}/image`, { image: "data:image/png;base64,AAAA" }],
       ["POST", `${admin}/image/remove`, {}],
     ]);

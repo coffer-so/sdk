@@ -12,7 +12,9 @@ No breaking change: every new response field is optional.
 - NEW `CofferBackendClient` methods, all answering `LpMetadataView`: `createLpMetadataDraft(body)`
   (`POST /api/pools/lp-metadata/drafts`, before signing the create-pool transaction), `getLpMetadata(poolAddress)`
   (public), `updateLpMetadata(poolAddress, patch)`, `updateLpName`, `updateLpSymbol`, `updateLpDescription`,
-  `updateLpWebsite`, `uploadLpImage`, `removeLpImage` (`/api/pools/admin/:address/lp-metadata*`). A failure keeps the
+  `updateLpWebsite`, `updateLpTwitter`, `updateLpTelegram`, `updateLpDiscord`, `uploadLpImage`, `removeLpImage`
+  (`/api/pools/admin/:address/lp-metadata*`); social links `twitter` / `telegram` / `discord` in the draft, the patch
+  and `LpMetadataView`. A failure keeps the
   backend's body and `code` in `error.cause.body` / `error.cause.code`.
 - NEW types `LpTokenView`, `LpMetadataView`, `LpMetadataDraftBody`, `LpMetadataPatch`, `LpMetadataErrorCode`.
 - NEW `assertLpMetadataUri(uri, lpMint)`: throws unless the draft's uri passes the on-chain rule and its path ends with

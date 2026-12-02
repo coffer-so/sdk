@@ -103,23 +103,27 @@ await client.createPool<unknown>({ poolAddress: pool.toBase58() });
 | `symbol` | 1–10 of `[A-Za-z0-9._-]` (`isValidLpSymbol`); not reserved (majors, stablecoins, LSTs, Coffer names, tickers of tokens in our pools) and not another pool's ticker — letter case ignored |
 | `description` | as in settings (up to 280 characters after trim, the same character set), and no links (`://`, `www.`) |
 | `website` | as `additionalUrl` in settings: one absolute `https://` URL, at most 200 characters |
-| `image` | as the pool image: PNG, JPEG or WebP, at most 512 KB decoded, stored as a 400×400 WebP |
+| `twitter`, `telegram`, `discord` | the `website` rule, on the network's own domain: x.com / twitter.com, t.me / telegram.me, discord.gg / discord.com |
+| `image` | as the pool image: PNG, JPEG or WebP, at most 512 KB decoded, stored as a 400×400 WebP. A pool created before LP metadata may show the image of its token's own JSON, carried over as a link; the next upload or removal replaces it |
 
 ### Editing
 
 ```ts
-// Several fields at once: absent = unchanged, "" or null clears description / website
-await client.updateLpMetadata(poolAddress, { description: "Blue chips", website: null });
+// Several fields at once: absent = unchanged, "" or null clears description and the links
+await client.updateLpMetadata(poolAddress, { description: "Blue chips", website: null, twitter: "https://x.com/coffer_so" });
 
 // One field each
 await client.updateLpName(poolAddress, "Degen Desk Index");  // 409 lp_name_locked when nameLocked
 await client.updateLpSymbol(poolAddress, "DESK");            // 409 lp_name_locked when nameLocked
 await client.updateLpDescription(poolAddress, null);
-await client.updateLpWebsite(poolAddress, "https://x.com/coffer_so");
+await client.updateLpWebsite(poolAddress, "https://coffer.so");
+await client.updateLpTwitter(poolAddress, "https://x.com/coffer_so");
+await client.updateLpTelegram(poolAddress, "https://t.me/coffer_so");
+await client.updateLpDiscord(poolAddress, null);
 await client.uploadLpImage(poolAddress, image);
 await client.removeLpImage(poolAddress);
 
-// Public read with the JSON document as served
+// Public read with the JSON document as served; the social links are here (not in lpToken)
 const meta = await client.getLpMetadata(poolAddress); // 404: no active metadata
 ```
 
@@ -400,6 +404,7 @@ The pool's active LP token metadata with the JSON document. Public.
 ### `client.updateLpMetadata(poolAddress, patch: LpMetadataPatch)`
 ### `client.updateLpName(poolAddress, name)` / `updateLpSymbol(poolAddress, symbol)`
 ### `client.updateLpDescription(poolAddress, description | null)` / `updateLpWebsite(poolAddress, website | null)`
+### `client.updateLpTwitter(poolAddress, url | null)` / `updateLpTelegram(…)` / `updateLpDiscord(…)`
 ### `client.uploadLpImage(poolAddress, image)` / `removeLpImage(poolAddress)`
 Edit the LP token metadata. Requires auth + admin status.
 **Returns:** `SdkResult<LpMetadataView>`

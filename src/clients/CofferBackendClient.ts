@@ -664,8 +664,10 @@ export interface LpTokenView {
   /** null = none (the JSON then carries a generic line; `description` mirrors it). */
   description: string | null;
   /**
-   * Public URL of the image the pool admin uploaded; null = none — compose
-   * the picture from the token icons. Opaque: never build or parse it
+   * Public URL of the LP token image: the one the pool admin uploaded, or —
+   * for a pool created before LP metadata — the image of the token's own
+   * JSON, carried over as a link (any host); null = none — compose the
+   * picture from the token icons. Opaque: never build or parse it
    * (`imageUrl` mirrors it).
    */
   image: string | null;
@@ -684,6 +686,10 @@ export interface LpTokenView {
  * plus the JSON document as served.
  */
 export interface LpMetadataView extends Omit<LpTokenView, "mint"> {
+  /** Social links (https, on the network's own domain); null when not set. Not in `LpTokenView`: read them here. */
+  twitter: string | null;
+  telegram: string | null;
+  discord: string | null;
   poolAddress: string;
   /** LP mint (base58) — `LpTokenView.mint`. */
   lpMint: string;
@@ -725,6 +731,12 @@ export interface LpMetadataDraftBody {
   description?: string;
   /** One https link, the rule of `UpdatePoolSettingsBody.additionalUrl`. */
   website?: string;
+  /** X (Twitter) link: https on x.com or twitter.com. */
+  twitter?: string;
+  /** Telegram link: https on t.me or telegram.me. */
+  telegram?: string;
+  /** Discord link: https on discord.gg or discord.com. */
+  discord?: string;
   /**
    * Base64, bare or as a `data:image/...;base64,` URL: PNG, JPEG or WebP,
    * at most 512 KB decoded — the contract of `uploadLpImage`.
@@ -734,15 +746,18 @@ export interface LpMetadataDraftBody {
 
 /**
  * Body of `updateLpMetadata`. Absent = unchanged; `""` or `null` clears
- * `description` / `website`. `name` and `symbol` follow the rules of
- * `LpMetadataDraftBody` and are a 409 `lp_name_locked` when
- * `LpTokenView.nameLocked`.
+ * `description` and the links. `name` and `symbol` follow the rules of
+ * `LpMetadataDraftBody` (`null` is a 400) and are a 409 `lp_name_locked`
+ * when `LpTokenView.nameLocked`.
  */
 export interface LpMetadataPatch {
   name?: string;
   symbol?: string;
   description?: string | null;
   website?: string | null;
+  twitter?: string | null;
+  telegram?: string | null;
+  discord?: string | null;
 }
 
 /**
@@ -2517,6 +2532,40 @@ export class CofferBackendClient {
     website: string | null,
   ): Promise<SdkResult<LpMetadataView>> {
     return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/website"), { website }, true);
+  }
+
+  /**
+   * Set the X (Twitter) link: https on x.com or twitter.com; `null` or `""`
+   * clears it. Editable while `nameLocked`. Otherwise as `updateLpMetadata`.
+   */
+  updateLpTwitter(
+    poolAddress: string,
+    twitter: string | null,
+  ): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/twitter"), { twitter }, true);
+  }
+
+  /**
+   * Set the Telegram link: https on t.me or telegram.me; `null` or `""`
+   * clears it. Editable while `nameLocked`. Otherwise as `updateLpMetadata`.
+   */
+  updateLpTelegram(
+    poolAddress: string,
+    telegram: string | null,
+  ): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/telegram"), { telegram }, true);
+  }
+
+  /**
+   * Set the Discord link: https on discord.gg or discord.com; `null` or
+   * `""` clears it. Editable while `nameLocked`. Otherwise as
+   * `updateLpMetadata`.
+   */
+  updateLpDiscord(
+    poolAddress: string,
+    discord: string | null,
+  ): Promise<SdkResult<LpMetadataView>> {
+    return this.putDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/discord"), { discord }, true);
   }
 
   /**
