@@ -22,6 +22,7 @@
 import { ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import type { PoolInfo } from "../../types/pool";
+import { netOfTransferFee, type TransferFee } from "../../math/transferFee";
 import { deriveAta } from "../../utils/pda";
 import { JupiterBuildRequest, JupiterRouteHop, JupiterSwapLeg, JupiterZapErrorReason, JupiterZapResult, ZapTokenAccount, zapErr, zapOk } from "./types";
 
@@ -59,14 +60,20 @@ interface SwapLayout {
   otherDestination: number | null;
   /** The Jupiter program itself, the last fixed account. */
   self: number;
+  /** The program compares its minimum with what the destination is credited, after a Token-2022 transfer fee. */
+  isMinimumNet: boolean;
 }
 
-/** Key: Anchor discriminator. Checked against recorded mainnet replies (tests/fixtures/jupiter). */
+/**
+ * Key: Anchor discriminator. Checked against recorded mainnet replies (tests/fixtures/jupiter).
+ * `isMinimumNet` was measured for V2 only, in mainnet simulations on 2026-12-16 with outputs that
+ * take 1 % and 2.69 %: a minimum equal to the credited amount passes, one unit more fails with 6001.
+ */
 const SWAP_LAYOUTS: Readonly<Record<string, SwapLayout>> = {
-  bb64facc31c4af14: { name: "route_v2", argsAt: 8, feeBytes: 2, hasPositiveSlippage: true, user: 0, source: 1, destination: 2, inputMint: 3, outputMint: 4, tokenPrograms: [5, 6], otherDestination: 7, self: 9 },
-  d19853937cfed8e9: { name: "shared_accounts_route_v2", argsAt: 9, feeBytes: 2, hasPositiveSlippage: true, user: 1, source: 2, destination: 5, inputMint: 6, outputMint: 7, tokenPrograms: [8, 9], otherDestination: null, self: 11 },
-  e517cb977ae3ad2a: { name: "route", argsAt: null, feeBytes: 1, hasPositiveSlippage: false, user: 1, source: 2, destination: 3, inputMint: null, outputMint: 5, tokenPrograms: null, otherDestination: 4, self: 8 },
-  c1209b3341d69c81: { name: "shared_accounts_route", argsAt: null, feeBytes: 1, hasPositiveSlippage: false, user: 2, source: 3, destination: 6, inputMint: 7, outputMint: 8, tokenPrograms: null, otherDestination: null, self: 12 },
+  bb64facc31c4af14: { name: "route_v2", argsAt: 8, feeBytes: 2, hasPositiveSlippage: true, user: 0, source: 1, destination: 2, inputMint: 3, outputMint: 4, tokenPrograms: [5, 6], otherDestination: 7, self: 9, isMinimumNet: true },
+  d19853937cfed8e9: { name: "shared_accounts_route_v2", argsAt: 9, feeBytes: 2, hasPositiveSlippage: true, user: 1, source: 2, destination: 5, inputMint: 6, outputMint: 7, tokenPrograms: [8, 9], otherDestination: null, self: 11, isMinimumNet: true },
+  e517cb977ae3ad2a: { name: "route", argsAt: null, feeBytes: 1, hasPositiveSlippage: false, user: 1, source: 2, destination: 3, inputMint: null, outputMint: 5, tokenPrograms: null, otherDestination: 4, self: 8, isMinimumNet: false },
+  c1209b3341d69c81: { name: "shared_accounts_route", argsAt: null, feeBytes: 1, hasPositiveSlippage: false, user: 2, source: 3, destination: 6, inputMint: 7, outputMint: 8, tokenPrograms: null, otherDestination: null, self: 12, isMinimumNet: false },
 };
 
 /** Why a request cannot be sent, or `null`. */
@@ -189,7 +196,16 @@ export function swapLegProblem(leg: JupiterSwapLeg, forbidden: PublicKey[]): str
   }
 }
 
-/** The program derives its minimum from the quote and the slippage. Its rounding is not documented, so this is the lower bound. */
+/**
+ * What the wallet is credited when the swap pays `amount`, its `minOut` or `quotedOut`. `fee` is the
+ * transfer fee of the output token. V2 amounts are already net of it; for V1 that was not measured,
+ * so the fee comes off and the result is a lower bound.
+ */
+export function creditedOut(leg: JupiterSwapLeg, amount: bigint, fee: TransferFee | null | undefined): bigint {
+  return SWAP_LAYOUTS[leg.instruction.data.subarray(0, 8).toString("hex")]?.isMinimumNet ? amount : netOfTransferFee(fee, amount);
+}
+
+/** The program derives its minimum from the quote and the slippage and rounds it up (measured). This rounds down, so it is never above what the program enforces. */
 const guaranteedOut = (quotedOut: bigint, slippageBps: number): bigint => (quotedOut * BigInt(BPS - slippageBps)) / BigInt(BPS);
 
 /** One setup instruction: an associated account of the wallet, paid by the wallet. */

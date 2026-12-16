@@ -136,9 +136,9 @@ export interface JupiterSwapLeg {
   /** Associated accounts of the taker. */
   inputAccount: PublicKey;
   outputAccount: PublicKey;
-  /** Expected output. */
+  /** Expected output. With the V2 instructions of `/swap/v2/build` already net of a Token-2022 transfer fee of the output token: do not subtract it again. */
   quotedOut: bigint;
-  /** The Jupiter program refuses the swap below this. */
+  /** The Jupiter program refuses the swap below this. On the same side of the transfer fee as `quotedOut`. */
   minOut: bigint;
   /** Ratio: 0.001 = 0.1 %. `null` when Jupiter does not say. */
   priceImpactPct: number | null;

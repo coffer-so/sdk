@@ -44,8 +44,12 @@ Runnable: `examples/09-jupiter-zap.ts`.
 
 A step spends at most what the step before it guarantees on chain.
 
-1. The Jupiter program refuses a swap below `leg.minOut`.
-2. `add_liquidity` takes ceilings, and the ceilings are those minimums.
+1. The Jupiter program refuses a swap below `leg.minOut`. Both `leg.minOut` and
+   `leg.quotedOut` are what the wallet is credited: a Token-2022 transfer fee of
+   the bought token is already taken off. Only the older V1 instructions, which
+   `/swap/v2/build` does not return, get the fee subtracted as a precaution.
+2. `add_liquidity` takes ceilings, and the ceilings are those minimums. The
+   deposit is a second transfer, so its own transfer fee still counts.
    `minimumLp` is its own floor.
 3. `remove_liquidity` gets a minimum per token, and each later swap sells
    exactly that minimum.

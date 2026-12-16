@@ -18,14 +18,13 @@ import { DepositRoundingLossError } from "../../math/liquidityRounding";
 import { pricedLpSupplyOf } from "../../math/lpTransferFee";
 import { assertZapDepositRoundingLoss, QuotePool, quoteZap, SimError } from "../../math/planner";
 import { applySlippage } from "../../math/slippage";
-import { netOfTransferFee } from "../../math/transferFee";
 import type { PoolInfo } from "../../types/pool";
 import type { HookOp } from "../../types/tx-v61";
 import { resolveHookSlice } from "../../utils/hooks";
 import { quoteTimestamp, swapLegOf } from "../quote-math";
 import { buildAddLiquidityIx, buildRemoveLiquidityIx, buildSwapIx, buildSwapRouteJoinV1Ix, SWAP_ROUTE_JOIN_HEAP_FRAME_BYTES } from "../tx-builders";
-import { swapLegProblem, zapForbiddenAccounts } from "./build";
-import { afterTransferFee, guaranteedDeposits, poolProblem, snapshotClient, sumOf, toBig, toBN } from "./plan";
+import { creditedOut, swapLegProblem, zapForbiddenAccounts } from "./build";
+import { guaranteedDeposits, poolProblem, snapshotClient, sumOf, toBig, toBN } from "./plan";
 import {
   ComposeZapOptions, fromSdkError, JupiterZapBase, JupiterZapIn, JupiterZapInPlan, JupiterZapOut, JupiterZapOutPlan, JupiterZapResult, JupiterZapSwap, UnwrapSol, ZapBalanceFloor, ZapLeftover,
   ZapTokenAccount, ZapTokenAccountState, ZapWallet, zapErr, zapOk,
@@ -193,8 +192,8 @@ function joinDeposit(context: Context, plan: JupiterZapInPlan, ceilings: bigint[
   return {
     instruction: buildAddLiquidityIx(config, pool, { user: wallet.user, tokenAmounts, minimumLpAmount, slippageHundredthsBps: slippage, hookAccounts: hookSlice(context, "add"), extraAccounts: options.extraAccounts }),
     ceilings, amounts, estimatedLp: toBig(lpOut), minimumLp: toBig(minimumLpAmount),
-    leftovers: pool.tokens.map(({ mint }, i) => {
-      const swap = swaps.find((s) => s.tokenIndex === i), brought = swap ? afterTransferFee(pool, i, swap.leg.quotedOut) : 0n;
+    leftovers: pool.tokens.map(({ mint, transferFee }, i) => {
+      const swap = swaps.find((s) => s.tokenIndex === i), brought = swap ? creditedOut(swap.leg, swap.leg.quotedOut, transferFee) : 0n;
       return { mint, tokenIndex: i, minimum: ceilings[i] - amounts[i], expected: brought + (i === plan.inputIndex ? plan.allocations[i] : 0n) - amounts[i] };
     }),
   };
@@ -210,7 +209,7 @@ function routeDeposit(context: Context, plan: JupiterZapInPlan, ceilings: bigint
   const zap = quoteZap(quotePool, anchor, ceilings[anchor]);
   assertZapDepositRoundingLoss(quotePool, zap, slippage);
   const floor = applySlippage(zap.lp, slippage), minimumLp = floor > 0n ? floor : 1n;
-  const surplus = swaps.length ? afterTransferFee(pool, anchor, swaps[0].leg.quotedOut) - ceilings[anchor] : 0n;
+  const surplus = swaps.length ? creditedOut(swaps[0].leg, swaps[0].leg.quotedOut, pool.tokens[anchor].transferFee) - ceilings[anchor] : 0n;
   return {
     instruction: buildSwapRouteJoinV1Ix(config, pool, { user: wallet.user, tokenInIndex: anchor, allocations: zap.allocations.map(toBN), minimumLpAmount: toBN(minimumLp), hookAccounts: hookSlice(context, "add"), extraAccounts: options.extraAccounts }),
     ceilings, amounts: zap.depositedGross, estimatedLp: zap.lp, minimumLp,
@@ -285,8 +284,8 @@ export function composeJupiterZapOut(params: ComposeJupiterZapOutParams): Jupite
     // What the wallet gets in the output token: the pool's own slot, swaps inside the pool into it, and Jupiter swaps.
     const fromPool = (amounts: bigint[], swapOut: (swap: (typeof poolSwaps)[number]) => bigint): bigint =>
       (outputIndex === null ? 0n : amounts[outputIndex]) + sumOf(poolSwaps.filter((swap) => swap.tokenOutIndex === outputIndex).map(swapOut));
-    const minimumOut = fromPool(withdrawMinimums, (swap) => swap.minOut) + sumOf(swaps.map(({ leg }) => netOfTransferFee(outputFee, leg.minOut)));
-    const estimatedOut = fromPool(received, (swap) => swap.quotedOut) + sumOf(swaps.map(({ leg }) => netOfTransferFee(outputFee, leg.quotedOut)));
+    const minimumOut = fromPool(withdrawMinimums, (swap) => swap.minOut) + sumOf(swaps.map(({ leg }) => creditedOut(leg, leg.minOut, outputFee)));
+    const estimatedOut = fromPool(received, (swap) => swap.quotedOut) + sumOf(swaps.map(({ leg }) => creditedOut(leg, leg.quotedOut, outputFee)));
 
     const hookedSwap = poolSwaps.length ? hookSlice(context, "swap") : undefined, { extraAccounts } = params;
     const instructions = [

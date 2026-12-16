@@ -17,7 +17,7 @@ import { describeUnsupportedToken, isTokenTransferable } from "../../utils/exten
 import { CofferPoolClient } from "../CofferPoolClient";
 import { hasDynamicFeeHook, hookPaused, quoteTimestamp, simulatePoolSwap, swapLegOf } from "../quote-math";
 import { RpcClient } from "../RpcClient";
-import { buildRequestProblem } from "./build";
+import { buildRequestProblem, creditedOut } from "./build";
 import {
   ExitQuote, fromSdkError, JupiterBuildRequest, JupiterZapInPlan, JupiterZapOutPlan, JupiterZapRequest, JupiterZapResult, JupiterZapRoute, JupiterZapSwap, ZapPoolSwap, zapErr, zapOk,
 } from "./types";
@@ -38,7 +38,7 @@ export const sumOf = (values: bigint[]): bigint => values.reduce((sum, value) =>
 /** Quotes and builders over one fixed pool state. */
 export const snapshotClient = (config: CofferConfig, pool: PoolInfo): CofferPoolClient => CofferPoolClient.fromSnapshot(config, pool, NO_RPC);
 
-/** Received minimum of a slot's own token after its Token-2022 fee. Jupiter does not document on which side of the fee it checks, so this takes the lower reading. */
+/** What arrives when `amount` of a slot's token is transferred, for example what a deposit of `amount` credits to the pool. Not for the output of a Jupiter swap: see `creditedOut`. */
 export const afterTransferFee = (pool: PoolInfo, index: number, amount: bigint): bigint => netOfTransferFee(pool.tokens[index].transferFee, amount);
 
 type Failure = Extract<JupiterZapResult<never>, { ok: false }>;
@@ -114,11 +114,12 @@ export interface PlanJupiterZapInParams {
 
 /**
  * Guaranteed deposit per slot, gross: the part of the input that stays as it
- * is, or the minimum of the swap. This is also the ceiling of the deposit.
+ * is, or what the wallet gets at the minimum of the swap. This is also the
+ * ceiling of the deposit, whose own transfer fee is still to come.
  */
 export function guaranteedDeposits(pool: PoolInfo, plan: Pick<JupiterZapInPlan, "inputIndex" | "allocations">, swaps: JupiterZapSwap[]): bigint[] {
   const deposits = pool.tokens.map((_, i) => (i === plan.inputIndex ? plan.allocations[i] : 0n));
-  for (const { tokenIndex, leg } of swaps) deposits[tokenIndex] += afterTransferFee(pool, tokenIndex, leg.minOut);
+  for (const { tokenIndex, leg } of swaps) deposits[tokenIndex] += creditedOut(leg, leg.minOut, pool.tokens[tokenIndex].transferFee);
   return deposits;
 }
 
@@ -129,7 +130,7 @@ function observedWeights(pool: PoolInfo, navs: bigint[], amountIn: bigint, input
     const swap = previous.find((s) => s.tokenIndex === i);
     if (i !== inputIndex && !swap) throw new MathError("`previous` does not cover every token");
     const spent = i === inputIndex ? amountIn : swap!.leg.request.amount;
-    const deposit = i === inputIndex ? amountIn : afterTransferFee(pool, i, swap!.leg.minOut);
+    const deposit = i === inputIndex ? amountIn : creditedOut(swap!.leg, swap!.leg.minOut, pool.tokens[i].transferFee);
     const credited = afterTransferFee(pool, i, deposit);
     if (credited === 0n) throw new MathError("A swap pays nothing");
     return (nav * spent * PRICE_SCALE) / credited;

@@ -3,14 +3,15 @@
  * instruction bytes (`helpers/zapLedger.ts`): whatever Jupiter pays between its
  * minimum and more than its quote, no earlier balance of the wallet goes down.
  */
-import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, SystemProgram } from "@solana/web3.js";
+import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   buildTokenBalanceGuardIx, compileJupiterZap, composeJupiterZapIn, composeJupiterZapOut, loadZapWallet, planJupiterZapIn, planJupiterZapOut, quoteExit, selectLookupTables, validateJupiterBuild, zapComputeUnitLimit, zapInImbalance,
   type JupiterZapIn, type JupiterZapInPlan, type JupiterZapOut, type JupiterZapOutPlan, type JupiterZapRequest, type JupiterZapResult, type JupiterZapSwap, type ZapWallet,
 } from "../src/clients/jupiterZap";
 import { zapInstructionCount } from "../src/clients/jupiterZap/compile";
-import { splitZapOut } from "../src/clients/jupiterZap/plan";
+import { guaranteedDeposits, splitZapOut } from "../src/clients/jupiterZap/plan";
+import { netOfTransferFee } from "../src/math/transferFee";
 import { fixtureHookExtras } from "../src/utils/hooks";
 import { deriveAta } from "../src/utils/pda";
 import type { PoolInfo } from "../src/types/pool";
@@ -22,6 +23,13 @@ const unwrap = <T>(result: JupiterZapResult<T>): T => { if (!result.ok) throw ne
 const reasonOf = (result: JupiterZapResult<unknown>): string => (result.ok ? "ok" : result.error.reason);
 const ata = (owner: PublicKey, mint: PublicKey, program = TOKEN_PROGRAM_ID): PublicKey => deriveAta(owner, mint, program);
 const lpAccount = (pool: PoolInfo, user: PublicKey): PublicKey => deriveAta(user, pool.lpMint, pool.lpTokenProgram!);
+const feeOf = (transferFeeBasisPoints: number, maximumFee = 1n << 63n) => ({ epoch: 0n, maximumFee, transferFeeBasisPoints });
+/** The same leg with the discriminator of the V1 `route` instruction. */
+const asV1 = (swap: JupiterZapSwap): JupiterZapSwap => {
+  const { instruction } = swap.leg, data = Buffer.from(instruction.data);
+  Buffer.from("e517cb977ae3ad2a", "hex").copy(data);
+  return { ...swap, leg: { ...swap.leg, instruction: new TransactionInstruction({ programId: instruction.programId, keys: instruction.keys, data }) } };
+};
 const LP = 100_000_000_000n;
 const sum = (values: bigint[]): bigint => values.reduce((a, b) => a + b, 0n);
 const names = (zap: JupiterZapIn | JupiterZapOut, part: "setup" | "instructions" | "cleanup"): string[] => zap[part].map((ix) => ix.programId.toBase58().slice(0, 4));
@@ -85,6 +93,19 @@ describe("planJupiterZapIn", () => {
     expect(Number(second.allocations[2]) / Number(second.allocations[0])).toBeCloseTo(1 / (0.5 * 0.995), 2);
     expect(second.allocations[1]).toBe(0n);
     expect(zapInImbalance(pool, unwrap(planJupiterZapIn({ ...base, route: "pool", pool: mockPool() })), [])).toBe(0);
+  });
+  it("counts one transfer fee per token in the real rates: the one of the deposit", () => {
+    const { pool, user } = setup({}, (p) => { p.tokens[0].transferFee = feeOf(1_000); }), base = { pool, user, inputMint: USDC, amountIn: 1_000_000_000n, slippageBps: 50 };
+    const swaps = answer(pool, unwrap(planJupiterZapIn(base)).requests, () => 0), plan = unwrap(planJupiterZapIn({ ...base, previous: swaps }));
+    // 10 % is lost on the way into the pool, so 1 / 0.9 as much is bought; counting it twice would give 1 / 0.81.
+    expect(Number(plan.allocations[0]) / Number(plan.allocations[1])).toBeCloseTo(1 / 0.9, 4);
+    expect(zapInImbalance(pool, plan, answer(pool, plan.requests, () => 0))).toBeLessThan(0.0001);
+  });
+  it("takes the fee off the minimum of a V1 swap, where Jupiter's side of it was not measured", () => {
+    const { pool, user } = setup({}, (p) => { p.tokens[0].transferFee = feeOf(269); }), plan = unwrap(planJupiterZapIn({ pool, user, inputMint: USDC, amountIn: 1_000_000n, slippageBps: 50 }));
+    const swaps = answer(pool, plan.requests), [taxed, plain] = swaps.map((s) => s.leg.minOut);
+    expect(guaranteedDeposits(pool, plan, swaps)).toEqual([taxed, plain]);
+    expect(guaranteedDeposits(pool, plan, swaps.map(asV1))).toEqual([netOfTransferFee(feeOf(269), taxed), plain]);
   });
   it("leaves an empty slot alone, also when it is the input", () => {
     const { pool, user } = setup({ balances: [[1_000_000n, 2_000_000n], [0n, 1_000_000n], [1_000_000n, 2_000_000n]] });
@@ -353,11 +374,31 @@ describe("composeJupiterZapIn", () => {
     expect(zap.heapFrameBytes).toBe(262_144);
     expect(zap.instructions[2].keys[zap.instructions[2].keys.length - 1].pubkey).toEqual(extraAccounts[0].pubkey);
   });
-  it("nets a Token-2022 transfer fee, so that the deposit can always pay", async () => {
-    const fee = { epoch: 0n, maximumFee: 1n << 63n, transferFeeBasisPoints: 100 };
+  it.each([["1 %", feeOf(100)], ["2.69 %", feeOf(269)], ["a capped fee", feeOf(269, 1_000n)]])("deposits the whole net minimum of a token with a transfer fee: %s", async (_, fee) => {
     const c = setup({ tokenPrograms: [TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID] }, (pool) => { pool.tokens[0].transferFee = fee; }); c.chain.mint(USDC).hold(c.user, USDC, 10_000_000n);
-    const { swaps, zap } = await composeIn(c, { inputMint: USDC, amountIn: 10_000_000n });
-    expect(unwrap(zap).depositCeilings[0]).toBe(swaps[0].leg.minOut - (swaps[0].leg.minOut * 100n + 9_999n) / 10_000n);
+    const { plan, swaps, zap: result } = await composeIn(c, { inputMint: USDC, amountIn: 10_000_000n }), zap = unwrap(result), minimums = swaps.map((s) => s.leg.minOut);
+    expect(zap.depositCeilings).toEqual(minimums);
+    expect(zap.leftovers.map((l) => l.expected)).toEqual(swaps.map((s, i) => s.leg.quotedOut - zap.depositAmounts[i]));
+    // The deposit is a second transfer: the pool is credited the net amount, and the LP is priced on that.
+    const untaxed = { ...c.pool, tokens: c.pool.tokens.map((t) => ({ ...t, transferFee: null })) };
+    const free = unwrap(composeJupiterZapIn({ config: cfg, pool: untaxed, plan, swaps, wallet: await wallet(c, swaps) }));
+    expect(zap.estimatedLp).toBeLessThan(free.estimatedLp);
+    const net = netOfTransferFee(fee, minimums[0]);
+    expect(Number(zap.estimatedLp) / Number(free.estimatedLp)).toBeCloseTo(Number(net) / Number(minimums[0]), 4);
+    // Jupiter pays its minimum and nothing more: the deposit can still pay.
+    const ledger = new ZapLedger(c.user, c.pool, (minimum) => minimum).set(ata(c.user, USDC), 10_000_000n).run(zap);
+    expect(ledger.balance(ata(c.user, c.pool.tokens[0].mint, TOKEN_2022_PROGRAM_ID))).toBe(minimums[0] - zap.depositAmounts[0]);
+    expect(ledger.balance(lpAccount(c.pool, c.user))).toBe(zap.estimatedLp);
+  });
+  it("route pool: spends the whole net minimum of an anchor with a transfer fee", async () => {
+    const c = setup({ tokenCount: 3, tokenPrograms: [TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID] }, (pool) => { pool.tokens[0].transferFee = feeOf(269); }); c.chain.mint(USDC).hold(c.user, USDC, 10_000_000n);
+    const { swaps, zap: result } = await composeIn(c, { inputMint: USDC, amountIn: 10_000_000n, route: "pool", anchorIndex: 0 }), zap = unwrap(result), { minOut, quotedOut } = swaps[0].leg;
+    expect(zap.depositCeilings).toEqual([minOut, 0n, 0n]);
+    const atMinimum = new ZapLedger(c.user, c.pool, (minimum) => minimum).set(ata(c.user, USDC), 10_000_000n).run(zap), atQuote = new ZapLedger(c.user, c.pool, (__, quoted) => quoted).set(ata(c.user, USDC), 10_000_000n).run(zap);
+    const anchor = ata(c.user, c.pool.tokens[0].mint, TOKEN_2022_PROGRAM_ID);
+    expect(atMinimum.balance(lpAccount(c.pool, c.user))).toBe(zap.estimatedLp);
+    expect(atQuote.balance(anchor) - atMinimum.balance(anchor)).toBe(quotedOut - minOut);
+    expect(zap.leftovers.find((l) => l.tokenIndex === 0)!.expected).toBe(atQuote.balance(anchor));
   });
   it("opens accounts the route needs on the way and protects their balance", async () => {
     const c = setup(), via = key(), held = key(); c.chain.mint(USDC).mint(via).mint(held).hold(c.user, USDC, 10_000_000n).hold(c.user, held, 55n);
@@ -476,15 +517,23 @@ describe("composeJupiterZapOut", () => {
     expect(zap.swaps.map((s) => s.tokenIndex)).toEqual([0, 2]);
     expect(zap.leftovers[1]).toMatchObject({ tokenIndex: 1, minimum: 99_500_000n, expected: 100_000_000n });
   });
-  it("shows the output after its Token-2022 transfer fee", async () => {
+  it("shows Jupiter's net output of a token with a transfer fee as it is", async () => {
     const c = held(), output = key(), fee = Buffer.alloc(108);
     // Both schedules: 1 %, no maximum.
     for (const at of [72, 90]) { fee.writeBigUInt64LE((1n << 64n) - 1n, at + 8); fee.writeUInt16LE(100, at + 16); }
     c.chain.mint(output, 6, TOKEN_2022_PROGRAM_ID, [[1, fee]]);
     const { swaps, zap } = await composeOut(c, { outputMint: output }, {}, () => ({ outputProgram: TOKEN_2022_PROGRAM_ID }));
-    const net = (amount: bigint) => amount - (amount * 100n + 9_999n) / 10_000n;
-    expect(unwrap(zap).minimumOut).toBe(sum(swaps.map((s) => net(s.leg.minOut))));
-    expect(unwrap(zap).estimatedOut).toBe(sum(swaps.map((s) => net(s.leg.quotedOut))));
+    expect((await wallet(c, swaps)).mints.get(output.toBase58())!.transferFee).toMatchObject({ transferFeeBasisPoints: 100 });
+    expect(unwrap(zap).minimumOut).toBe(sum(swaps.map((s) => s.leg.minOut)));
+    expect(unwrap(zap).estimatedOut).toBe(sum(swaps.map((s) => s.leg.quotedOut)));
+  });
+  it("still takes the fee off what the pool itself pays", async () => {
+    const c = held({ tokenCount: 3 }), free = (await composeOut(c, { outputMint: c.pool.tokens[0].mint })).plan;
+    c.pool.tokens[0].transferFee = feeOf(100);
+    const { plan, swaps, zap } = await composeOut(c, { outputMint: c.pool.tokens[0].mint });
+    expect(plan.received).toEqual([netOfTransferFee(feeOf(100), free.received[0]), ...free.received.slice(1)]);
+    expect(unwrap(zap).minimumOut).toBe(plan.withdrawMinimums[0] + sum(swaps.map((s) => s.leg.minOut)));
+    expect(unwrap(zap).estimatedOut).toBe(plan.received[0] + sum(swaps.map((s) => s.leg.quotedOut)));
   });
   it("uses the hook accounts of each pool instruction", async () => {
     const c = held({ tokenCount: 2, hook: { accountsLen: 3 } }), ops: string[] = [];
@@ -506,12 +555,15 @@ describe("no earlier balance is ever spent", () => {
     for (const [account, amount] of before) if (ledger.tokens.has(account)) expect(ledger.tokens.get(account)!).toBeGreaterThanOrEqual(amount - (spent.get(account) ?? 0n));
     for (const floor of zap.balanceFloors) expect(ledger.balance(floor.account)).toBeGreaterThanOrEqual(floor.minimum);
   };
-  /** A pool of 2 to 5 tokens with random depth, weights and fees, sometimes with SOL in it. */
+  /** A pool of 2 to 5 tokens with random depth, weights and fees, sometimes with SOL or tokens with a transfer fee in it. */
   const randomCase = (r: ReturnType<typeof random>): Case => {
     const n = r.int(2, 5), weights = Array.from({ length: n }, () => r.int(10, 90)), total = weights.reduce((a, b) => a + b, 0), weightsBps = weights.map((w) => Math.floor((w * 10_000) / total));
     weightsBps[0] += 10_000 - weightsBps.reduce((a, b) => a + b, 0);
     const balances = Array.from({ length: n }, (): [bigint, bigint] => { const actual = r.big(10n ** 9n, 10n ** 13n); return [actual, actual * BigInt(r.int(2, 9))]; });
-    return setup({ tokenCount: n, weightsBps, balances, lpSupply: r.big(10n ** 11n, 10n ** 14n), swapFeeRate: r.int(0, 10_000), depositFeeBps: r.int(0, 50), withdrawFeeBps: r.int(0, 50), surge: balances.map(() => (r.next() < 0.3 ? r.big(1n, 10n ** 7n) : 0n)) }, (pool) => { if (r.next() < 0.4) withMint(pool, r.int(0, n - 1), NATIVE_MINT); });
+    return setup({ tokenCount: n, weightsBps, balances, lpSupply: r.big(10n ** 11n, 10n ** 14n), swapFeeRate: r.int(0, 10_000), depositFeeBps: r.int(0, 50), withdrawFeeBps: r.int(0, 50), surge: balances.map(() => (r.next() < 0.3 ? r.big(1n, 10n ** 7n) : 0n)) }, (pool) => {
+      if (r.next() < 0.4) withMint(pool, r.int(0, n - 1), NATIVE_MINT);
+      for (const t of pool.tokens) if (!t.mint.equals(NATIVE_MINT) && r.next() < 0.3) t.transferFee = feeOf(r.int(1, 500), r.next() < 0.3 ? r.big(1n, 10n ** 6n) : undefined);
+    });
   };
   const fill = (c: Case, r: ReturnType<typeof random>, mints: PublicKey[]): Map<string, bigint> => {
     const before = new Map<string, bigint>();

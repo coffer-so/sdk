@@ -3,6 +3,14 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## 2.2.1 — transfer fee of a Jupiter swap counted once
+
+- Jupiter zaps subtracted the Token-2022 transfer fee of a bought token from `leg.minOut` and `leg.quotedOut`,
+  which are already net of it. Zaps in deposited less than the swaps guarantee and zaps out showed `minimumOut`
+  and `estimatedOut` too low, each by one fee. Tokens without a transfer fee are not affected.
+- The transfer fee of the deposit into the pool and of the withdrawal still count. For the older V1 swap
+  instructions the fee is subtracted as before.
+
 ## 2.2.0 — Jupiter zaps
 
 Additive; everything of 2.1.1 works unchanged. Guide: [docs/JUPITER_ZAP.md](docs/JUPITER_ZAP.md).

@@ -5,7 +5,7 @@ import { PublicKey, SystemProgram } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { JUPITER_PROGRAM_ID, jupiterBuildQuery, validateJupiterBuild, zapForbiddenAccounts, type JupiterBuildRequest, type JupiterSwapLeg } from "../src/clients/jupiterZap";
 import * as zaps from "../src/clients/jupiterZap";
-import { swapLegProblem } from "../src/clients/jupiterZap/build";
+import { creditedOut, swapLegProblem } from "../src/clients/jupiterZap/build";
 import * as root from "../src";
 import { deriveAta } from "../src/utils/pda";
 import { fakeBuild, key, U64_MAX, USDC } from "./helpers/jupiterFixture";
@@ -20,6 +20,24 @@ const asBuild = (v1: any): any => {
 };
 const passed = (result: ReturnType<typeof validateJupiterBuild>): JupiterSwapLeg => { if (!result.ok) throw new Error(result.error.humanMessage); return result.data; };
 const reasonOf = (result: ReturnType<typeof validateJupiterBuild>): string => (result.ok ? "ok" : `${result.error.reason}: ${result.error.humanMessage}`);
+
+describe("creditedOut", () => {
+  const fee = { epoch: 0n, maximumFee: 1n << 63n, transferFeeBasisPoints: 269 };
+  const legOf = (name: string): JupiterSwapLeg => {
+    const capture = fixture(name), reply = name.startsWith("v1") ? asBuild(capture) : capture;
+    return passed(validateJupiterBuild(reply, requestOf(reply, capture.taker ?? (name === "route-v2" ? SystemProgram.programId.toBase58() : capture.swapInstruction.accounts[0].pubkey))));
+  };
+  it.each(["route-v2", "token-2022-output", "shared-accounts-route-v2"])("%s: the amounts are already net of the transfer fee", (name) => {
+    const leg = legOf(name);
+    expect(creditedOut(leg, leg.minOut, fee)).toBe(leg.minOut);
+    expect(creditedOut(leg, leg.quotedOut, fee)).toBe(leg.quotedOut);
+  });
+  it.each(["v1-route", "v1-shared-accounts-route"])("%s: not measured, so the fee comes off", (name) => {
+    const leg = legOf(name);
+    expect(creditedOut(leg, leg.minOut, fee)).toBe(leg.minOut - (leg.minOut * 269n + 9_999n) / 10_000n);
+    expect(creditedOut(leg, leg.minOut, null)).toBe(leg.minOut);
+  });
+});
 
 describe("recorded replies", () => {
   it("route_v2: SOL to USDC with two parallel steps", () => {
