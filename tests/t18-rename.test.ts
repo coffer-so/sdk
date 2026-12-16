@@ -96,7 +96,7 @@ describe("T18 package surface", () => {
 
   test("package identifies the production mainnet v6.1 release", () => {
     expect(pkgJson.name).toBe("@coffer_so/sdk");
-    expect(pkgJson.version).toBe("2.2.1");
+    expect(pkgJson.version).toBe("2.2.2");
   });
 
   test("renamed clients and helpers are exported from the package root", () => {

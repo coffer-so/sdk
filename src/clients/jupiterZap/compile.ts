@@ -3,14 +3,23 @@
  * breaks a limit. A zap is never split and never loses a guard to fit.
  */
 import { AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { ATA_CREATE_TRACE, TRACE_BUDGET, v0AccountCount, v0WireSize } from "../atomicDeploy";
+import { ATA_CREATE_TRACE, v0AccountCount, v0WireSize } from "../atomicDeploy";
 import { PACKET_BYTES } from "../plannedZap/walletAlt";
-import { CompiledJupiterZap, JupiterZapBase, JupiterZapIn, JupiterZapOut, JupiterZapResult, zapErr, zapOk } from "./types";
+import { CompiledJupiterZap, JupiterSwapLeg, JupiterZapBase, JupiterZapIn, JupiterZapOut, JupiterZapResult, zapErr, zapOk } from "./types";
 
 /** Bytes left free by default: wallets add their own check instructions before signing. */
 export const ZAP_WALLET_RESERVE_BYTES = 128;
 /** Accounts one transaction can lock. */
 export const MAX_ZAP_ACCOUNTS = 64;
+/** Instructions one transaction can run, inner ones and the compute budget included (`MAX_INSTRUCTION_TRACE_LENGTH`). */
+export const MAX_TRANSACTION_STEPS = 64;
+/** Steps a quote tries to leave for the checks of a wallet. Not a limit: a zap that only fits without them is still returned. */
+export const ZAP_WALLET_RESERVE_STEPS = 2;
+/** The Jupiter instruction itself and the event it emits. */
+const JUPITER_BASE_STEPS = 2;
+/** A venue is one call and two transfers; these were measured with more. */
+const VENUE_STEPS = 3;
+const HEAVY_VENUE_STEPS: ReadonlyMap<string, number> = new Map([["Scorch", 4], ["Meteora DLMM", 5]]);
 const MAX_COMPUTE_UNITS = 1_400_000;
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -38,14 +47,28 @@ export function selectLookupTables(payer: PublicKey, instructions: TransactionIn
 }
 
 /**
- * Instructions the zap runs at least, inner ones included; the runtime stops
- * at 64. Opening an account takes 5, each token transfer, mint and burn 1, a
- * Jupiter swap 1 and at least 3 per step. Every new account of a first-time
- * wallet counts, so a large pool can be out of reach although the bytes fit.
+ * Instructions a Jupiter swap runs, inner ones included: 2, and for each hop
+ * `stepsPerHop` or what its venue was measured with, whichever is more. With
+ * the default it is the least the route can take; only a simulation knows the
+ * exact number.
+ */
+export function jupiterSwapSteps(leg: Pick<JupiterSwapLeg, "hops">, stepsPerHop: number = VENUE_STEPS): number {
+  const perHop = leg.hops.map(({ label }) => Math.max(stepsPerHop, HEAVY_VENUE_STEPS.get(label) ?? 0));
+  return JUPITER_BASE_STEPS + (perHop.length ? perHop.reduce((sum, steps) => sum + steps, 0) : stepsPerHop);
+}
+
+/** A swap of the zap takes more than the shortest route would, so another route can save steps. */
+export const hasLongRoute = (zap: Pick<JupiterZapBase, "swaps">): boolean => zap.swaps.some(({ leg }) => jupiterSwapSteps(leg) > JUPITER_BASE_STEPS + VENUE_STEPS);
+
+/**
+ * Instructions the zap runs at least, inner ones included, without the compute
+ * budget. Opening an account takes 5, each token transfer, mint and burn 1.
+ * Every new account of a first-time wallet counts, so a large pool can be out
+ * of reach although the bytes fit.
  */
 export function zapInstructionCount(zap: JupiterZapIn | JupiterZapOut): number {
   const positive = (amounts: bigint[]): number => amounts.filter((amount) => amount > 0n).length;
-  const jupiter = zap.swaps.reduce((count, { leg }) => count + 1 + 3 * Math.max(1, leg.hops.length), 0);
+  const jupiter = zap.swaps.reduce((count, { leg }) => count + jupiterSwapSteps(leg), 0);
   // `swap_route_join_v1` makes two transfers per swap, then one per token and the mint; `add_liquidity` only the latter.
   const pool = zap.kind === "zap_in"
     ? (zap.route === "pool" ? 3 * positive(zap.depositAmounts) : positive(zap.depositAmounts) + 2)
@@ -69,7 +92,7 @@ export interface CompileJupiterZapParams {
   walletReserve?: number;
 }
 
-/** Compile `zap`. `too_large` when it needs more than 1232 bytes with the reserve, more than 64 accounts or more instructions than the runtime runs. */
+/** Compile `zap`. `too_large` when it needs more than 1232 bytes with the reserve, more than 64 accounts or more than 64 instructions, inner ones included. */
 export function compileJupiterZap(params: CompileJupiterZapParams): JupiterZapResult<CompiledJupiterZap> {
   const { zap, blockhash, computeUnitLimit = MAX_COMPUTE_UNITS, walletReserve = ZAP_WALLET_RESERVE_BYTES } = params, price = BigInt(params.computeUnitPriceMicroLamports ?? 0);
   if (!Number.isInteger(computeUnitLimit) || computeUnitLimit < 1 || computeUnitLimit > MAX_COMPUTE_UNITS) return zapErr("invalid_input", `computeUnitLimit must be an integer in 1..${MAX_COMPUTE_UNITS}`);
@@ -88,9 +111,9 @@ export function compileJupiterZap(params: CompileJupiterZapParams): JupiterZapRe
   const message = new TransactionMessage({ payerKey: zap.user, recentBlockhash: blockhash, instructions }).compileToV0Message(lookupTables);
   if (message.header.numRequiredSignatures !== 1) return zapErr("build_rejected", "The zap would need another signature");
 
-  const wireBytes = v0WireSize(message), accountLocks = v0AccountCount(message), steps = zapInstructionCount(zap);
+  const wireBytes = v0WireSize(message), accountLocks = v0AccountCount(message), steps = instructions.length - main.length + zapInstructionCount(zap);
   if (wireBytes + walletReserve > PACKET_BYTES) return zapErr("too_large", `This zap does not fit in one transaction (${wireBytes} of ${PACKET_BYTES - walletReserve} bytes)`);
   if (accountLocks > MAX_ZAP_ACCOUNTS) return zapErr("too_large", `This zap does not fit in one transaction (${accountLocks} of ${MAX_ZAP_ACCOUNTS} accounts)`);
-  if (steps > TRACE_BUDGET) return zapErr("too_large", `This zap does not fit in one transaction (${steps} of ${TRACE_BUDGET} steps)`);
-  return zapOk({ transaction: new VersionedTransaction(message), wireBytes, remainingBytes: PACKET_BYTES - wireBytes, accountLocks, computeUnitLimit, lookupTables });
+  if (steps > MAX_TRANSACTION_STEPS) return zapErr("too_large", `This zap does not fit in one transaction (${steps} of ${MAX_TRANSACTION_STEPS} steps)`);
+  return zapOk({ transaction: new VersionedTransaction(message), wireBytes, remainingBytes: PACKET_BYTES - wireBytes, accountLocks, steps, computeUnitLimit, lookupTables });
 }

@@ -87,7 +87,15 @@ closes it only when it is empty, `"always"` also unwraps what was in it,
 |---|---|---|
 | 1232 bytes, less 128 for the wallet | four or more Jupiter swaps; a pool of five or more tokens without a lookup table | `route: "pool"` (automatic); `initialize_pool_alt`, or any table of your own in `lookupTables` |
 | 64 accounts | long routes | a lower `maxAccounts` (automatic) |
-| 64 instructions, inner ones included | a first-time wallet that must open about eight accounts or more | open the accounts first |
+| 64 instructions, inner ones and the compute budget included | a first-time wallet that must open about seven accounts or more | a shorter route (automatic); open the accounts first |
+
+`compiled.steps` is the least a zap runs: opening an account takes 5, a Jupiter
+swap 2 and 3 or more per hop. Some venues run more, and only a simulation with
+`innerInstructions: true` knows the exact number. Wallets add their own checks
+while they sign, so count again before you send: the top-level instructions of
+the signed transaction plus the inner ones of the simulation must be at most
+`MAX_TRANSACTION_STEPS`. A quote keeps `ZAP_WALLET_RESERVE_STEPS` free for them
+when a shorter route at about the same price allows it.
 
 The client lowers the account limit, then moves swaps into the pool, then gives
 up. It never splits a zap and never drops a guard.

@@ -3,6 +3,16 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## 2.2.2 — Jupiter zaps count every instruction
+
+- `compileJupiterZap` counts the compute budget instructions, the event of each Jupiter swap and what the venues
+  Scorch and Meteora DLMM run on top, and compares with the limit of the runtime, 64. Before, a zap could pass the
+  check with 65 and fail in the simulation with `MaxInstructionTraceLengthExceeded`.
+- The quote prefers a shorter Jupiter route when the one it has leaves fewer than `ZAP_WALLET_RESERVE_STEPS` (2)
+  instructions for the checks of a wallet and the shorter one guarantees at most 0.5 % less. A zap that only fits
+  without this room is still returned.
+- New: `steps` in the result of `compileJupiterZap`, `jupiterSwapSteps`, `MAX_TRANSACTION_STEPS`.
+
 ## 2.2.1 — transfer fee of a Jupiter swap counted once
 
 - Jupiter zaps subtracted the Token-2022 transfer fee of a bought token from `leg.minOut` and `leg.quotedOut`,

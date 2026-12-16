@@ -4,7 +4,9 @@ export { planJupiterZapIn, planJupiterZapOut, quoteExit, zapInImbalance } from "
 export type { PlanJupiterZapInParams, PlanJupiterZapOutParams } from "./plan";
 export { buildTokenBalanceGuardIx, composeJupiterZapIn, composeJupiterZapOut } from "./compose";
 export type { ComposeJupiterZapInParams, ComposeJupiterZapOutParams } from "./compose";
-export { compileJupiterZap, MAX_ZAP_ACCOUNTS, selectLookupTables, ZAP_WALLET_RESERVE_BYTES, zapComputeUnitLimit } from "./compile";
+export {
+  compileJupiterZap, jupiterSwapSteps, MAX_TRANSACTION_STEPS, MAX_ZAP_ACCOUNTS, selectLookupTables, ZAP_WALLET_RESERVE_BYTES, ZAP_WALLET_RESERVE_STEPS, zapComputeUnitLimit,
+} from "./compile";
 export type { CompileJupiterZapParams } from "./compile";
 export { JupiterZapClient } from "./JupiterZapClient";
 export type { JupiterZapClientParams, QuoteZapInParams, QuoteZapOptions, QuoteZapOutParams } from "./JupiterZapClient";

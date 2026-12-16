@@ -383,6 +383,8 @@ export interface CompiledJupiterZap {
   /** Bytes left below 1232. */
   remainingBytes: number;
   accountLocks: number;
+  /** Instructions it runs at least, inner ones and the compute budget included; the runtime stops after 64. */
+  steps: number;
   computeUnitLimit: number;
   /** The tables the message uses. */
   lookupTables: AddressLookupTableAccount[];

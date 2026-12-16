@@ -513,8 +513,8 @@ export type { ScaledUiAmountConfig, InterestBearingConfig, ConfidentialTransferM
 
 // ─── Jupiter zaps (2.2.0): one-transaction zap in / zap out, docs/JUPITER_ZAP.md ─
 export {
-  buildTokenBalanceGuardIx, compileJupiterZap, composeJupiterZapIn, composeJupiterZapOut, JUPITER_PROGRAM_ID, jupiterBuildQuery, JupiterNoRouteError, JupiterZapClient, loadZapWallet, MAX_ZAP_ACCOUNTS,
-  planJupiterZapIn, planJupiterZapOut, quoteExit, selectLookupTables, validateJupiterBuild, ZAP_WALLET_RESERVE_BYTES, zapComputeUnitLimit, zapForbiddenAccounts, zapInImbalance,
+  buildTokenBalanceGuardIx, compileJupiterZap, composeJupiterZapIn, composeJupiterZapOut, JUPITER_PROGRAM_ID, jupiterBuildQuery, JupiterNoRouteError, JupiterZapClient, jupiterSwapSteps, loadZapWallet, MAX_TRANSACTION_STEPS, MAX_ZAP_ACCOUNTS,
+  planJupiterZapIn, planJupiterZapOut, quoteExit, selectLookupTables, validateJupiterBuild, ZAP_WALLET_RESERVE_BYTES, ZAP_WALLET_RESERVE_STEPS, zapComputeUnitLimit, zapForbiddenAccounts, zapInImbalance,
 } from "./clients/jupiterZap";
 export type {
   CompiledJupiterZap, CompileJupiterZapParams, ComposeJupiterZapInParams, ComposeJupiterZapOutParams, ComposeZapOptions, ExitQuote, FetchJupiterBuild, JupiterBuildRequest, JupiterRouteHop, JupiterSwapLeg, JupiterZapBase,

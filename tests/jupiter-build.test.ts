@@ -207,7 +207,7 @@ describe("a reply that is not what was asked for", () => {
   });
 
   it("is part of the package root, with the rest of the zap helpers", () => {
-    const names = ["JUPITER_PROGRAM_ID", "JupiterNoRouteError", "JupiterZapClient", "MAX_ZAP_ACCOUNTS", "ZAP_WALLET_RESERVE_BYTES", "buildTokenBalanceGuardIx", "compileJupiterZap", "composeJupiterZapIn", "composeJupiterZapOut", "jupiterBuildQuery", "loadZapWallet", "planJupiterZapIn", "planJupiterZapOut", "quoteExit", "selectLookupTables", "validateJupiterBuild", "zapComputeUnitLimit", "zapForbiddenAccounts", "zapInImbalance"] as const;
+    const names = ["JUPITER_PROGRAM_ID", "JupiterNoRouteError", "JupiterZapClient", "MAX_TRANSACTION_STEPS", "MAX_ZAP_ACCOUNTS", "ZAP_WALLET_RESERVE_BYTES", "ZAP_WALLET_RESERVE_STEPS", "buildTokenBalanceGuardIx", "compileJupiterZap", "composeJupiterZapIn", "composeJupiterZapOut", "jupiterBuildQuery", "jupiterSwapSteps", "loadZapWallet", "planJupiterZapIn", "planJupiterZapOut", "quoteExit", "selectLookupTables", "validateJupiterBuild", "zapComputeUnitLimit", "zapForbiddenAccounts", "zapInImbalance"] as const;
     for (const name of names) expect(root[name]).toBe(zaps[name]);
     expect(Object.keys(zaps).sort()).toEqual([...names].sort());
   });

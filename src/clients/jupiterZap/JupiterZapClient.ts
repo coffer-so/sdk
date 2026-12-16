@@ -15,7 +15,7 @@ import { AccountReader, MEMO_PROGRAM_ID, UnsupportedTransferProfileError } from 
 import type { CofferPoolClient } from "../CofferPoolClient";
 import { resolveAddLiquidityExtraAccounts, resolveRemoveLiquidityExtraAccounts } from "../extra-accounts";
 import { isNoRouteText, validateJupiterBuild, zapForbiddenAccounts } from "./build";
-import { compileJupiterZap } from "./compile";
+import { compileJupiterZap, hasLongRoute, MAX_TRANSACTION_STEPS, ZAP_WALLET_RESERVE_STEPS } from "./compile";
 import { composeJupiterZapIn, composeJupiterZapOut } from "./compose";
 import { anchorCandidates, planJupiterZapIn, planJupiterZapOut, splitZapOut, toBN, zapInImbalance } from "./plan";
 import {
@@ -39,6 +39,8 @@ const MAX_MIXED_SWAPS = 2;
 const MAX_ANCHORS = 3;
 /** Ask for new builds when more than this share of the input would stay unused. */
 const MAX_IMBALANCE = 0.003;
+/** What a shorter route may cost, in thousandths of the guaranteed result, when it leaves room for the checks of the wallet. */
+const MAX_ROOM_COST = 5n;
 /** Any 32 bytes have the size of a real blockhash. */
 const PLACEHOLDER_BLOCKHASH = PublicKey.default.toBase58();
 
@@ -102,6 +104,8 @@ interface Session {
   hasRoute: Set<number>;
   noRoute: Set<number>;
 }
+
+const guaranteedBy = (zap: Zap): bigint => (zap.kind === "zap_in" ? zap.minimumLp : zap.minimumOut);
 
 const isReason = (result: JupiterZapResult<unknown>, ...reasons: JupiterZapErrorReason[]): boolean => !result.ok && reasons.includes(result.error.reason);
 
@@ -248,7 +252,11 @@ export class JupiterZapClient {
 
   // ───────── shared steps ─────────
 
-  /** Lower the account limit of the swaps until the transaction fits. */
+  /**
+   * Lower the account limit of the swaps until the transaction fits. One that
+   * fits but has no step left for the wallet is kept, and gives way to a
+   * shorter route that pays about the same.
+   */
   private async fit<P extends { requests: JupiterZapRequest[] }, Z extends Zap>(
     session: Session, plan: (maxAccounts?: number) => JupiterZapResult<P>, attempt: (plan: P) => Promise<JupiterZapResult<Z>>, limitsFor: (count: number) => readonly number[] | undefined = (count) => ACCOUNT_LIMITS[count]
   ): Promise<JupiterZapResult<Z>> {
@@ -258,16 +266,42 @@ export class JupiterZapClient {
     if (count === 0) return attempt(draft.data);
     const limits = session.params.maxAccounts?.length ? session.params.maxAccounts : limitsFor(count);
     if (!limits) return zapErr("too_large", `This zap does not fit in one transaction (${count} swaps)`);
-    let tooLarge: Failure | undefined;
+    let tooLarge: Failure | undefined, crowded: Extract<JupiterZapResult<Z>, { ok: true }> | undefined;
     for (const maxAccounts of limits) {
+      // Under this limit Jupiter would find the same routes again.
+      if (crowded?.data.swaps.every(({ leg }) => leg.instruction.keys.length <= maxAccounts)) continue;
       const limited = plan(maxAccounts);
-      if (!limited.ok) return limited;
+      if (!limited.ok) return crowded ?? limited;
       const result = await attempt(limited.data);
+      if (crowded) {
+        if (result.ok && !this.isCrowded(result.data) && this.isWorthIt(session, result.data, crowded.data)) return result;
+        if (!result.ok && !isReason(result, "too_large")) return crowded;
+        continue;
+      }
+      if (result.ok && this.isCrowded(result.data)) {
+        crowded = result;
+        continue;
+      }
       // "No route" under a lower limit says only that the route that exists does not fit.
       if (!isReason(result, "too_large")) return tooLarge && isReason(result, "no_route") ? tooLarge : result;
       tooLarge = result as Failure;
     }
-    return tooLarge!;
+    return crowded ?? tooLarge!;
+  }
+
+  /** The checks a wallet adds may not fit any more, and another route could change that. */
+  private isCrowded(zap: Zap): boolean {
+    const compiled = this.compile(zap);
+    return compiled.ok && compiled.data.steps + ZAP_WALLET_RESERVE_STEPS > MAX_TRANSACTION_STEPS && hasLongRoute(zap);
+  }
+
+  private isWorthIt({ params: { minimumAccepted = 0n } }: Session, shorter: Zap, crowded: Zap): boolean {
+    const minimum = guaranteedBy(shorter);
+    return minimum >= minimumAccepted && minimum * 1_000n >= guaranteedBy(crowded) * (1_000n - MAX_ROOM_COST);
+  }
+
+  private compile(zap: Zap): ReturnType<typeof compileJupiterZap> {
+    return compileJupiterZap({ zap, blockhash: PLACEHOLDER_BLOCKHASH, computeUnitPriceMicroLamports: 1, walletReserve: this.params.walletReserve });
   }
 
   /** Builds for `requests`, checked. A build this quote already has is used again; one that was asked for with a higher account limit only when `isLargerFine`. */
@@ -315,7 +349,7 @@ export class JupiterZapClient {
     if (!tail.ok) return tail;
     const zap = tail.data.length ? compose(wallet.data, tail.data) : draft;
     if (!zap.ok) return zap;
-    const compiled = compileJupiterZap({ zap: zap.data, blockhash: PLACEHOLDER_BLOCKHASH, computeUnitPriceMicroLamports: 1, walletReserve: this.params.walletReserve });
+    const compiled = this.compile(zap.data);
     return compiled.ok ? zap : compiled;
   }
 

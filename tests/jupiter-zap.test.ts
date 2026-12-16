@@ -9,7 +9,7 @@ import {
   buildTokenBalanceGuardIx, compileJupiterZap, composeJupiterZapIn, composeJupiterZapOut, loadZapWallet, planJupiterZapIn, planJupiterZapOut, quoteExit, selectLookupTables, validateJupiterBuild, zapComputeUnitLimit, zapInImbalance,
   type JupiterZapIn, type JupiterZapInPlan, type JupiterZapOut, type JupiterZapOutPlan, type JupiterZapRequest, type JupiterZapResult, type JupiterZapSwap, type ZapWallet,
 } from "../src/clients/jupiterZap";
-import { zapInstructionCount } from "../src/clients/jupiterZap/compile";
+import { hasLongRoute, jupiterSwapSteps, zapInstructionCount } from "../src/clients/jupiterZap/compile";
 import { guaranteedDeposits, splitZapOut } from "../src/clients/jupiterZap/plan";
 import { netOfTransferFee } from "../src/math/transferFee";
 import { fixtureHookExtras } from "../src/utils/hooks";
@@ -735,7 +735,7 @@ describe("compileJupiterZap", () => {
     // Measured on mainnet: 40 instructions for a 9-token pool when only the LP and the wSOL account are new, and "MaxInstructionTraceLengthExceeded" when all are.
     const c = setup({ tokenCount: 9, lpTokenProgram: TOKEN_PROGRAM_ID }, (pool) => { withMint(pool, 1, NATIVE_MINT); pool.lookupTable = key(); });
     const first = unwrap((await composeIn(c, { inputMint: NATIVE_MINT, amountIn: 1_000_000_000n, route: "pool" })).zap), refused = compileJupiterZap({ zap: first, blockhash });
-    expect(refused.ok ? "" : refused.error.humanMessage).toBe("This zap does not fit in one transaction (80 of 62 steps)");
+    expect(refused.ok ? "" : refused.error.humanMessage).toBe("This zap does not fit in one transaction (82 of 64 steps)");
     c.pool.tokens.forEach((t, i) => { if (i !== 1) c.chain.hold(c.user, t.mint, 0n); });
     const later = unwrap((await composeIn(c, { inputMint: NATIVE_MINT, amountIn: 1_000_000_000n, route: "pool" })).zap);
     expect(zapInstructionCount(later)).toBe(40);
@@ -743,6 +743,33 @@ describe("compileJupiterZap", () => {
     c.chain.hold(c.user, c.pool.lpMint, 10n ** 12n);
     // Nine in-pool swaps less the output: 35 measured on the same pool.
     expect(zapInstructionCount(unwrap((await composeOut(c, { outputMint: c.pool.tokens[0].mint, route: "pool" })).zap))).toBe(35 + 5 + 1);
+  });
+  it("counts the steps of a Jupiter swap as measured on mainnet", () => {
+    const steps = (...labels: string[]) => jupiterSwapSteps({ hops: labels.map((label) => ({ label })) as never });
+    // Simulated top-level and inner instructions of the Jupiter program, 2026-12-16.
+    expect(steps("Scorch")).toBe(6);
+    expect(steps("GoonFi V2", "Raydium CLMM")).toBe(8);
+    expect(steps("Raydium CLMM", "Raydium", "Whirlpool")).toBe(11);
+    expect(steps("Meteora DLMM")).toBe(7);
+    // A route that cannot be read still has one hop.
+    expect(steps()).toBe(5);
+    expect(jupiterSwapSteps({ hops: [{ label: "Whirlpool" }, { label: "Meteora DLMM" }] as never }, 4)).toBe(11);
+  });
+  it("refuses the first SOL deposit into USBIG through Scorch, and takes it through Whirlpool", async () => {
+    // R05, mainnet: 65 steps with Scorch fail with MaxInstructionTraceLengthExceeded, 64 with Whirlpool pass. The wallet has wSOL and opens 7 accounts.
+    const c = setup({ tokenCount: 6, tokenPrograms: Array(6).fill(TOKEN_2022_PROGRAM_ID) }, (pool) => { pool.lookupTable = key(); });
+    c.chain.hold(c.user, NATIVE_MINT, 5n);
+    const zap = unwrap((await composeIn(c, { inputMint: NATIVE_MINT, amountIn: 1_000_000_000n, route: "pool" })).zap);
+    const through = (...labels: string[]): JupiterZapIn => ({ ...zap, swaps: zap.swaps.map((swap) => ({ ...swap, leg: { ...swap.leg, hops: labels.map((label) => ({ ...swap.leg.hops[0], label })) } })) });
+    expect(zap.createdAccounts).toHaveLength(7);
+    const compile = (labels: string[], price = 1) => compileJupiterZap({ zap: through(...labels), blockhash, computeUnitPriceMicroLamports: price, walletReserve: 0 });
+    const scorch = compile(["Scorch"]);
+    expect(scorch.ok ? "" : scorch.error.humanMessage).toBe("This zap does not fit in one transaction (65 of 64 steps)");
+    expect(unwrap(compile(["Whirlpool"])).steps).toBe(64);
+    // Compute limit, price and heap frame are instructions too.
+    expect(unwrap(compile(["Whirlpool"], 0)).steps).toBe(63);
+    expect(unwrap(compile(["Scorch"], 0)).steps).toBe(64);
+    expect([hasLongRoute(through("Whirlpool")), hasLongRoute(through("Scorch")), hasLongRoute(through("Whirlpool", "Raydium"))]).toEqual([false, true, true]);
   });
   it("refuses a second signer, a second compute budget and bad numbers", async () => {
     const { zap } = await zapIn(2, 4), signer = { ...zap, cleanup: [SystemProgram.transfer({ fromPubkey: key(), toPubkey: key(), lamports: 1 })] };

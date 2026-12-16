@@ -22,6 +22,8 @@ interface World {
   rate: (request: JupiterBuildRequest) => number;
   /** Accounts a route takes, given the limit. They sit in a lookup table. */
   venue: (request: JupiterBuildRequest) => number;
+  /** Venue labels, one per hop. */
+  hops: (request: JupiterBuildRequest) => string[];
   /** Called before the normal answer; throw or return a reply to replace it. */
   intercept: (request: JupiterBuildRequest, signal?: AbortSignal) => unknown;
 }
@@ -35,7 +37,7 @@ function world(options: MockPoolOptions = {}, change: (pool: PoolInfo) => void =
   client.sync = async () => ok(pool);
   const programOf = (mint: PublicKey) => pool.tokens.find((t) => t.mint.equals(mint))?.tokenProgram ?? TOKEN_PROGRAM_ID;
   const w: World = {
-    pool, user, chain, asked: [], rate: () => 0.999, venue: () => 8, intercept: () => undefined,
+    pool, user, chain, asked: [], rate: () => 0.999, venue: () => 8, hops: () => ["Whirlpool"], intercept: () => undefined,
     client: new JupiterZapClient({
       pool: client, ...params,
       fetchBuild: async (request, signal) => {
@@ -44,7 +46,9 @@ function world(options: MockPoolOptions = {}, change: (pool: PoolInfo) => void =
         if (other !== undefined) return other;
         const venueAccounts = Array.from({ length: w.venue(request) }, key), table = key();
         chain.set(table, lookupTable(venueAccounts));
-        return fakeBuild(request, { out: BigInt(Math.floor(Number(request.amount) * w.rate(request))), venueAccounts, tables: [table], inputProgram: programOf(request.inputMint), outputProgram: programOf(request.outputMint) });
+        const reply = fakeBuild(request, { out: BigInt(Math.floor(Number(request.amount) * w.rate(request))), venueAccounts, tables: [table], inputProgram: programOf(request.inputMint), outputProgram: programOf(request.outputMint) }) as any;
+        reply.routePlan = w.hops(request).map((label) => ({ ...reply.routePlan[0], swapInfo: { ...reply.routePlan[0].swapInfo, label } }));
+        return reply;
       },
     }),
   };
@@ -81,6 +85,48 @@ describe("quoteZapIn", () => {
     expect(unwrap(await zapIn(w)).route).toBe("direct");
     // Two rounds at 24 to learn the rates, one at 18.
     expect(limits(w)).toEqual([24, 24, 24, 24, 18, 18]);
+  });
+  describe("when no step is left for the checks of the wallet", () => {
+    /** A first-time wallet in a pool of six tokens: 62 steps with the shortest route, 63 through Scorch. */
+    const crowded = (): World => {
+      const w = world({ tokenCount: 6, tokenPrograms: Array(6).fill(TOKEN_2022_PROGRAM_ID) });
+      w.chain.set(deriveAta(w.user, w.pool.lpMint, w.pool.lpTokenProgram!), null);
+      w.venue = (r) => r.maxAccounts! - 14;
+      w.hops = (r) => (r.maxAccounts! > 18 ? ["Scorch"] : ["Whirlpool"]);
+      return w;
+    };
+    const steps = (zap: Parameters<typeof compileJupiterZap>[0]["zap"]) => unwrap(compileJupiterZap({ zap, blockhash: key().toBase58(), computeUnitPriceMicroLamports: 1 })).steps;
+
+    it("takes a shorter route that pays about the same", async () => {
+      const w = crowded(), zap = unwrap(await zapIn(w, { route: "pool" }));
+      expect(limits(w)).toEqual([24, 18]);
+      expect(zap.swaps[0].leg.hops[0].label).toBe("Whirlpool");
+      expect(steps(zap)).toBe(62);
+    });
+    it.each<[string, (w: World) => void]>([
+      ["costs too much", (w) => { w.rate = (r) => (r.maxAccounts! > 18 ? 0.999 : 0.98); }],
+      ["does not exist", (w) => { w.intercept = (r) => (r.maxAccounts! > 18 ? undefined : { error: "No routes found" }); }],
+      ["could not be loaded", (w) => { w.intercept = (r) => { if (r.maxAccounts! <= 18) throw new Error("429"); return undefined; }; }],
+      ["is not shorter", (w) => { w.hops = () => ["Scorch"]; }],
+      ["does not fit at all", (w) => { w.hops = (r) => (r.maxAccounts! > 18 ? ["Scorch"] : Array(4).fill("Whirlpool")); }],
+    ])("keeps the one that fits when the shorter route %s", async (_, change) => {
+      const w = crowded(); change(w);
+      const zap = unwrap(await zapIn(w, { route: "pool" }));
+      expect(limits(w)).toEqual([24, 18]);
+      expect(zap.swaps[0].leg.request.maxAccounts).toBe(24);
+      expect(steps(zap)).toBe(63);
+    });
+    it("keeps it when the shorter route pays less than the user has accepted", async () => {
+      const w = crowded(); w.rate = (r) => (r.maxAccounts! > 18 ? 0.999 : 0.997);
+      const { minimumLp } = unwrap(await zapIn(w, { route: "pool", maxAccounts: [24] }));
+      expect(unwrap(await zapIn(w, { route: "pool" })).minimumLp).toBeLessThan(minimumLp);
+      expect(unwrap(await zapIn(w, { route: "pool", minimumAccepted: minimumLp })).minimumLp).toBe(minimumLp);
+    });
+    it("asks nothing more when a lower limit would not change the route", async () => {
+      const w = crowded(); w.venue = () => 2; w.hops = () => ["Scorch"];
+      expect(steps(unwrap(await zapIn(w, { route: "pool" })))).toBe(63);
+      expect(limits(w)).toEqual([24]);
+    });
   });
   it("uses the caller's limits", async () => {
     const w = world(); w.venue = (r) => r.maxAccounts!;
