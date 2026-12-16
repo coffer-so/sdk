@@ -3,6 +3,17 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## 2.2.3 — a lighter Jupiter route when a zap runs too many instructions
+
+- `quoteZapIn` on route `pool`: when the zap is over the 64 instructions only because Jupiter picked Scorch or
+  Meteora DLMM, the quote asks once more without these venues, at the lowest account limit. Every check and minimum
+  stays; `minimumAccepted` applies to the new route too. At most three requests per anchor, two as before when no
+  route could fit.
+- Zaps in on route `pool`, and with three Jupiter swaps, ask for routes without a Dynamic Swap step: the venue it
+  picks on chain can run more instructions than the simulation. A reply that has one anyway is `build_rejected`.
+- New, optional: `dynamicSwap` and `excludeDexes` in `JupiterBuildRequest`, `excludeDexes` in `planJupiterZapIn`.
+  `jupiterBuildQuery` passes them on under Jupiter's names, so a proxy must let them through.
+
 ## 2.2.2 — Jupiter zaps count every instruction
 
 - `compileJupiterZap` counts the compute budget instructions, the event of each Jupiter swap and what the venues

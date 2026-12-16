@@ -26,6 +26,8 @@ import { liveSlots } from "./wallet";
 const U64_MAX = (1n << 64n) - 1n;
 const PRICE_SCALE = 10n ** 18n;
 const BPS = 10_000n;
+/** With more Jupiter swaps a first-time wallet comes close to the instruction limit. */
+const MAX_SWAPS_WITH_ROOM = 2;
 /** Tokens with the deepest markets first; the pool route trades through one of them when the pool has it. */
 const PREFERRED_ANCHORS = [KNOWN_TOKENS.USDC.mint, KNOWN_TOKENS.SOL.mint, KNOWN_TOKENS.USDT.mint];
 
@@ -110,6 +112,8 @@ export interface PlanJupiterZapInParams {
   anchorIndex?: number;
   /** Swaps of an earlier round: split by the rates Jupiter really gave, not by the pool's prices. */
   previous?: JupiterZapSwap[];
+  /** Venues the swaps must not use, by Jupiter's label. */
+  excludeDexes?: readonly string[];
 }
 
 /**
@@ -143,7 +147,7 @@ function pricedWeights(pool: PoolInfo, inputIndex: number | null, slippageBps: n
 }
 
 export function planJupiterZapIn(params: PlanJupiterZapInParams): JupiterZapResult<JupiterZapInPlan> {
-  const { pool, user, inputMint, amountIn, slippageBps, maxAccounts, previous } = params, route = params.route ?? "direct";
+  const { pool, user, inputMint, amountIn, slippageBps, maxAccounts, previous, excludeDexes } = params, route = params.route ?? "direct";
   const unavailable = slippageProblem(slippageBps) ?? poolProblem(pool, { deposit: true, swaps: route === "pool" });
   if (unavailable) return unavailable;
   if (typeof amountIn !== "bigint" || amountIn <= 0n || amountIn > U64_MAX) return zapErr("invalid_input", "The amount must be above zero");
@@ -167,9 +171,16 @@ export function planJupiterZapIn(params: PlanJupiterZapInParams): JupiterZapResu
     if (allocations.some((amount, i) => live[i] && amount === 0n)) return zapErr("amount_too_small", "The amount is too small for this pool");
   }
 
-  const requests: JupiterZapRequest[] = allocations.flatMap((amount, tokenIndex) =>
-    amount === 0n || tokenIndex === inputIndex ? [] : [{ tokenIndex, request: swapRequest(inputMint, pool.tokens[tokenIndex].mint, amount, user, slippageBps, maxAccounts) }]
-  );
+  const bought = allocations.flatMap((amount, tokenIndex) => (amount === 0n || tokenIndex === inputIndex ? [] : [tokenIndex]));
+  // Venues chosen on chain can run more instructions than the quote and the dry run show; these zaps may have no room for that.
+  const isTight = route === "pool" || bought.length > MAX_SWAPS_WITH_ROOM;
+  const requests: JupiterZapRequest[] = bought.map((tokenIndex) => ({
+    tokenIndex,
+    request: {
+      ...swapRequest(inputMint, pool.tokens[tokenIndex].mint, allocations[tokenIndex], user, slippageBps, maxAccounts),
+      ...(isTight ? { dynamicSwap: false } : {}), ...(excludeDexes?.length ? { excludeDexes } : {}),
+    },
+  }));
   return requestsProblem(requests) ?? zapOk({ kind: "zap_in", route, pool: pool.address, user, slippageBps, inputMint, amountIn, inputIndex, anchorIndex, allocations, requests });
 }
 

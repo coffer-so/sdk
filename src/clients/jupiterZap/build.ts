@@ -81,6 +81,7 @@ export function buildRequestProblem(request: JupiterBuildRequest): string | null
   if (typeof request.amount !== "bigint" || request.amount <= 0n || request.amount > U64_MAX) return "The swap amount must be a positive u64";
   if (!Number.isInteger(request.slippageBps) || request.slippageBps < 0 || request.slippageBps >= BPS) return "slippageBps must be an integer in 0..9999";
   if (request.maxAccounts !== undefined && (!Number.isInteger(request.maxAccounts) || request.maxAccounts < 1 || request.maxAccounts > MAX_ROUTE_ACCOUNTS)) return `maxAccounts must be an integer in 1..${MAX_ROUTE_ACCOUNTS}`;
+  if (request.excludeDexes?.some((label) => !label || label.includes(","))) return "excludeDexes holds an invalid label";
   if (request.inputMint.equals(request.outputMint)) return "The input and the output of a swap are the same token";
   return null;
 }
@@ -94,6 +95,8 @@ export function jupiterBuildQuery(request: JupiterBuildRequest): Record<string, 
     taker: request.taker.toBase58(),
     slippageBps: String(request.slippageBps),
     ...(request.maxAccounts === undefined ? {} : { maxAccounts: String(request.maxAccounts) }),
+    ...(request.dynamicSwap === undefined ? {} : { dynamicSwap: String(request.dynamicSwap) }),
+    ...(request.excludeDexes?.length ? { excludeDexes: request.excludeDexes.join(",") } : {}),
   };
 }
 
@@ -284,6 +287,7 @@ function readBuild(response: unknown, request: JupiterBuildRequest, forbidden: P
   const instruction = readInstruction(response.swapInstruction, "swapInstruction");
   const accounts = checkSwap(instruction, request, quotedOut);
   const { hops, ammKeys, hasDynamicSwap } = readHops(readList(response.routePlan, "routePlan"));
+  if (hasDynamicSwap && request.dynamicSwap === false) refuse("it chooses its venues on chain");
   const blocked = new Set(forbidden.map((k) => k.toBase58()));
   if (instruction.keys.some((meta) => blocked.has(meta.pubkey.toBase58())) || ammKeys.some((k) => blocked.has(k))) refuse("it goes through the pool of this zap");
 

@@ -35,7 +35,8 @@ returns `estimatedOut` and `minimumOut`.
 
 `fetchBuild(request, signal)` is the only network call the SDK leaves to you. It
 resolves with the JSON of Jupiter `GET /swap/v2/build`, asked with
-`jupiterBuildQuery(request)` and `wrapAndUnwrapSol=false`. For "no route" return
+`jupiterBuildQuery(request)` and `wrapAndUnwrapSol=false`. A proxy must pass
+`maxAccounts`, `dynamicSwap` and `excludeDexes` on. For "no route" return
 Jupiter's error body or throw `JupiterNoRouteError`.
 
 Runnable: `examples/09-jupiter-zap.ts`.
@@ -87,7 +88,7 @@ closes it only when it is empty, `"always"` also unwraps what was in it,
 |---|---|---|
 | 1232 bytes, less 128 for the wallet | four or more Jupiter swaps; a pool of five or more tokens without a lookup table | `route: "pool"` (automatic); `initialize_pool_alt`, or any table of your own in `lookupTables` |
 | 64 accounts | long routes | a lower `maxAccounts` (automatic) |
-| 64 instructions, inner ones and the compute budget included | a first-time wallet that must open about seven accounts or more | a shorter route (automatic); open the accounts first |
+| 64 instructions, inner ones and the compute budget included | a first-time wallet that must open about seven accounts or more | a shorter route, or one without the heavy venues Scorch and Meteora DLMM (both automatic); open the accounts first |
 
 `compiled.steps` is the least a zap runs: opening an account takes 5, a Jupiter
 swap 2 and 3 or more per hop. Some venues run more, and only a simulation with
@@ -96,6 +97,9 @@ while they sign, so count again before you send: the top-level instructions of
 the signed transaction plus the inner ones of the simulation must be at most
 `MAX_TRANSACTION_STEPS`. A quote keeps `ZAP_WALLET_RESERVE_STEPS` free for them
 when a shorter route at about the same price allows it.
+
+Zaps in on route `pool` or with three Jupiter swaps ask for `dynamicSwap=false`:
+a venue picked on chain could run more instructions than the simulation did.
 
 The client lowers the account limit, then moves swaps into the pool, then gives
 up. It never splits a zap and never drops a guard.

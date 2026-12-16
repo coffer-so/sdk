@@ -192,18 +192,23 @@ describe("a reply that is not what was asked for", () => {
     const leg = passed(validateJupiterBuild(reply, request));
     expect(leg.hasDynamicSwap).toBe(true);
     expect(leg.hops.map((h) => [h.label, h.outAmount, h.bps])).toEqual([["BisonFi", 7n, 10_000], ["Unknown", 0n, 0], ["Unknown", 0n, 0]]);
+    expect(reasonOf(validateJupiterBuild(reply, { ...request, dynamicSwap: false }))).toMatch(/^build_rejected.*chooses its venues on chain/);
+    expect(reasonOf(validateJupiterBuild(good(), { ...request, dynamicSwap: false }))).toBe("ok");
   });
 
   it.each<[string, Partial<JupiterBuildRequest>]>([
     ["no amount", { amount: 0n }], ["an amount above u64", { amount: U64_MAX + 1n }], ["an amount that is no bigint", { amount: 5 as unknown as bigint }],
     ["slippage without a minimum", { slippageBps: 10_000 }], ["negative slippage", { slippageBps: -1 }], ["broken slippage", { slippageBps: 0.5 }],
     ["no accounts", { maxAccounts: 0 }], ["too many accounts", { maxAccounts: 65 }], ["broken accounts", { maxAccounts: 1.5 }], ["one token twice", { outputMint: USDC }],
+    ["an empty venue", { excludeDexes: [""] }], ["two venues in one", { excludeDexes: ["Scorch,Whirlpool"] }],
   ])("refuses a request with %s", (_, change) => { expect(reasonOf(validateJupiterBuild(good(), { ...request, ...change }))).toMatch(/^invalid_input/); });
 
   it("builds the query of the proxy", () => {
     const base = { inputMint: USDC.toBase58(), outputMint: request.outputMint.toBase58(), amount: "1000000", taker: request.taker.toBase58(), slippageBps: "50" };
     expect(jupiterBuildQuery(request)).toEqual(base);
     expect(jupiterBuildQuery({ ...request, maxAccounts: 24 })).toEqual({ ...base, maxAccounts: "24" });
+    expect(jupiterBuildQuery({ ...request, dynamicSwap: false, excludeDexes: ["Scorch", "Meteora DLMM"] })).toEqual({ ...base, dynamicSwap: "false", excludeDexes: "Scorch,Meteora DLMM" });
+    expect(jupiterBuildQuery({ ...request, excludeDexes: [] })).toEqual(base);
   });
 
   it("is part of the package root, with the rest of the zap helpers", () => {

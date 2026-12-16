@@ -128,6 +128,76 @@ describe("quoteZapIn", () => {
       expect(limits(w)).toEqual([24]);
     });
   });
+  describe("when a heavy venue takes the last steps", () => {
+    /** SOL into a pool of six tokens, seven accounts to open: 64 steps through Whirlpool, 65 through Scorch, which Jupiter picks at every limit. */
+    const overfull = (): World => {
+      const w = world({ tokenCount: 6, tokenPrograms: Array(6).fill(TOKEN_2022_PROGRAM_ID) });
+      w.chain.set(deriveAta(w.user, w.pool.lpMint, w.pool.lpTokenProgram!), null).hold(w.user, NATIVE_MINT, 500n);
+      w.hops = (r) => (r.excludeDexes ? ["Whirlpool"] : ["Scorch"]);
+      return w;
+    };
+    const buy = (w: World, options: Parameters<typeof zapIn>[1] = {}) => zapIn(w, { inputMint: NATIVE_MINT, ...options });
+    const asked = (w: World) => w.asked.map((r) => [r.maxAccounts, r.excludeDexes?.join()]);
+    const HEAVY = "Scorch,Meteora DLMM";
+
+    it("asks once more without the heavy venues, with the same checks", async () => {
+      const w = overfull(); w.rate = (r) => (r.excludeDexes ? 0.997 : 0.999);
+      const zap = unwrap(await buy(w)), compiled = unwrap(compileJupiterZap({ zap, blockhash: key().toBase58(), computeUnitPriceMicroLamports: 1 }));
+      expect(asked(w)).toEqual([[24, undefined], [18, HEAVY]]);
+      expect(w.asked.every((r) => r.dynamicSwap === false)).toBe(true);
+      expect(compiled.steps).toBe(64);
+      expect(compiled.transaction.message.header.numRequiredSignatures).toBe(1);
+      expect(zap.swaps.map(({ leg }) => leg.hops.map((hop) => hop.label))).toEqual([["Whirlpool"]]);
+      expect(zap.balanceFloors.some((floor) => floor.guarded)).toBe(true);
+      expect(zap.swaps[0].leg.minOut).toBe((997_000n * 9_950n) / 10_000n);
+      expect(reasonOf(await buy(w, { minimumAccepted: zap.minimumLp }))).toBe("ok");
+      expect(reasonOf(await buy(w, { minimumAccepted: zap.minimumLp + 1n }))).toBe("price_moved");
+    });
+    it("keeps the limits of the caller", async () => {
+      const w = overfull(); unwrap(await buy(w, { route: "pool", maxAccounts: [20] }));
+      expect(asked(w)).toEqual([[20, undefined], [20, HEAVY]]);
+    });
+    it.each<[string, (w: World) => void]>([
+      ["has no route", (w) => { w.intercept = (r) => (r.excludeDexes ? { error: "No routes found" } : undefined); }],
+      ["is too long", (w) => { w.hops = (r) => (r.excludeDexes ? ["Whirlpool", "Whirlpool"] : ["Scorch"]); }],
+      ["goes through the same venue", (w) => { w.hops = () => ["Scorch"]; }],
+    ])("is too large when the lighter route %s, after three requests", async (_, change) => {
+      const w = overfull(); change(w);
+      expect(reasonOf(await buy(w))).toBe("too_large");
+      expect(asked(w)).toEqual([[24, undefined], [18, HEAVY], [18, undefined]]);
+    });
+    it("still takes a usual route that fits under a lower limit", async () => {
+      const w = overfull(); w.hops = (r) => (r.maxAccounts! > 18 ? ["Meteora DLMM"] : ["Raydium CLMM"]); w.intercept = (r) => (r.excludeDexes ? { error: "No routes found" } : undefined);
+      expect(unwrap(await buy(w)).swaps[0].leg.hops[0].label).toBe("Raydium CLMM");
+    });
+    it.each<[string, unknown, string]>([["an outage", new Error("HTTP 429"), "build_failed"], ["a missing route", new JupiterNoRouteError(), "too_large"]])("names %s of the lighter route", async (_, error, reason) => {
+      const w = overfull(); w.intercept = (r) => { if (r.excludeDexes) throw error; return undefined; };
+      expect(reasonOf(await buy(w))).toBe(reason);
+    });
+    it("asks for nothing more when no route could fit, or the venue is not the reason", async () => {
+      // No wSOL account yet: one more to open.
+      const fresh = overfull(); fresh.chain.set(deriveAta(fresh.user, NATIVE_MINT, TOKEN_PROGRAM_ID), null);
+      expect(reasonOf(await buy(fresh))).toBe("too_large");
+      expect(asked(fresh)).toEqual([[24, undefined], [18, undefined]]);
+      const long = overfull(); long.hops = () => ["Whirlpool", "Whirlpool"];
+      expect(reasonOf(await buy(long))).toBe("too_large");
+      expect(asked(long)).toEqual([[24, undefined], [18, undefined]]);
+      // 63 steps, but more than 64 accounts.
+      const wide = overfull(); wide.venue = () => 60;
+      expect(reasonOf(await zapIn(wide))).toBe("too_large");
+      expect(asked(wide)).toEqual([[24, undefined], [18, undefined]]);
+    });
+  });
+  it("lets venues be chosen on chain only where there is room for a heavier one", async () => {
+    const two = world(); unwrap(await zapIn(two));
+    expect(two.asked.map((r) => r.dynamicSwap)).toEqual([undefined, undefined]);
+    const three = world({ tokenCount: 3 }); unwrap(await zapIn(three));
+    expect(three.asked.map((r) => r.dynamicSwap)).toEqual([false, false, false]);
+    const pool = world(); unwrap(await zapIn(pool, { route: "pool" }));
+    expect(pool.asked.map((r) => r.dynamicSwap)).toEqual([false]);
+    const out = world({ tokenCount: 3 }); unwrap(await zapOut(out));
+    expect(out.asked.every((r) => r.dynamicSwap === undefined && r.excludeDexes === undefined)).toBe(true);
+  });
   it("uses the caller's limits", async () => {
     const w = world(); w.venue = (r) => r.maxAccounts!;
     expect(unwrap(await zapIn(w, { maxAccounts: [64, 12] })).swaps[0].leg.request.maxAccounts).toBe(12);

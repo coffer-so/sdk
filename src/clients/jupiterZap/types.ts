@@ -91,6 +91,10 @@ export interface JupiterBuildRequest {
   slippageBps: number;
   /** Accounts the route may use, 1..64. A lower limit makes a smaller transaction and maybe a worse price. */
   maxAccounts?: number;
+  /** `false`: no step whose venues are chosen on chain. Default: Jupiter may use one. */
+  dynamicSwap?: boolean;
+  /** Venues the route must not use, by Jupiter's label. */
+  excludeDexes?: readonly string[];
 }
 
 /**

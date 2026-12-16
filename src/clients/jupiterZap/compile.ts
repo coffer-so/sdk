@@ -20,6 +20,8 @@ const JUPITER_BASE_STEPS = 2;
 /** A venue is one call and two transfers; these were measured with more. */
 const VENUE_STEPS = 3;
 const HEAVY_VENUE_STEPS: ReadonlyMap<string, number> = new Map([["Scorch", 4], ["Meteora DLMM", 5]]);
+/** Venues a zap does without when its steps do not fit, by Jupiter's label. */
+export const HEAVY_VENUES: readonly string[] = [...HEAVY_VENUE_STEPS.keys()];
 const MAX_COMPUTE_UNITS = 1_400_000;
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -74,6 +76,14 @@ export function zapInstructionCount(zap: JupiterZapIn | JupiterZapOut): number {
     ? (zap.route === "pool" ? 3 * positive(zap.depositAmounts) : positive(zap.depositAmounts) + 2)
     : positive(zap.withdrawMinimums) + 2 + 3 * (zap.instructions.length - 1 - zap.swaps.length);
   return zap.setup.length + zap.createdAccounts.length * (ATA_CREATE_TRACE - 1) + jupiter + pool + zap.cleanup.length;
+}
+
+/** The zap runs too many instructions because of a heavy venue, and would fit with the shortest route. */
+export function needsLighterVenue(zap: JupiterZapIn | JupiterZapOut): boolean {
+  // Compute limit and price, as every zap that is sent has them.
+  const steps = 2 + (zap.heapFrameBytes === null ? 0 : 1) + zapInstructionCount(zap);
+  const savable = zap.swaps.reduce((sum, { leg }) => sum + jupiterSwapSteps(leg) - JUPITER_BASE_STEPS - VENUE_STEPS, 0);
+  return steps > MAX_TRANSACTION_STEPS && steps - savable <= MAX_TRANSACTION_STEPS && zap.swaps.some(({ leg }) => leg.hops.some(({ label }) => HEAVY_VENUE_STEPS.has(label)));
 }
 
 /** Compute limit from a simulation: 1.2 times the measured units, 1.5 times when a step picks its venue on chain. */

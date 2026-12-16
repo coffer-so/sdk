@@ -15,7 +15,7 @@ import { AccountReader, MEMO_PROGRAM_ID, UnsupportedTransferProfileError } from 
 import type { CofferPoolClient } from "../CofferPoolClient";
 import { resolveAddLiquidityExtraAccounts, resolveRemoveLiquidityExtraAccounts } from "../extra-accounts";
 import { isNoRouteText, validateJupiterBuild, zapForbiddenAccounts } from "./build";
-import { compileJupiterZap, hasLongRoute, MAX_TRANSACTION_STEPS, ZAP_WALLET_RESERVE_STEPS } from "./compile";
+import { compileJupiterZap, hasLongRoute, HEAVY_VENUES, MAX_TRANSACTION_STEPS, needsLighterVenue, ZAP_WALLET_RESERVE_STEPS } from "./compile";
 import { composeJupiterZapIn, composeJupiterZapOut } from "./compose";
 import { anchorCandidates, planJupiterZapIn, planJupiterZapOut, splitZapOut, toBN, zapInImbalance } from "./plan";
 import {
@@ -98,11 +98,13 @@ type Zap = JupiterZapIn | JupiterZapOut;
 interface Session {
   pool: PoolInfo;
   params: QuoteZapOptions;
-  /** Key: mints and amount of the swap. */
+  /** Key: mints, amount and routing options of the swap. */
   legs: Map<string, JupiterSwapLeg>;
   /** Pool slots that had a route, and slots that never had one. */
   hasRoute: Set<number>;
   noRoute: Set<number>;
+  /** The last zap that was composed and did not fit. */
+  oversized?: Zap;
 }
 
 const guaranteedBy = (zap: Zap): bigint => (zap.kind === "zap_in" ? zap.minimumLp : zap.minimumOut);
@@ -184,9 +186,20 @@ export class JupiterZapClient {
     const anchors = params.anchorIndex === undefined ? anchorCandidates(pool, inputMint).filter((index) => !session.noRoute.has(index)).slice(0, MAX_ANCHORS) : [params.anchorIndex];
     let result: JupiterZapResult<JupiterZapIn> = zapErr("no_route", "Jupiter has no route for the tokens of this pool");
     for (const anchorIndex of anchors) {
-      result = await this.fit(session, (maxAccounts) => planJupiterZapIn({ pool, user, inputMint, amountIn, slippageBps, maxAccounts, route: "pool", anchorIndex }), async (plan) => {
-        const swaps = await this.fetchSwaps(session, plan.requests);
-        return swaps.ok ? this.composeZapIn(session, params, plan, swaps.data) : swaps;
+      const plan = (maxAccounts?: number, excludeDexes?: readonly string[]) => planJupiterZapIn({ pool, user, inputMint, amountIn, slippageBps, maxAccounts, route: "pool", anchorIndex, excludeDexes });
+      const attempt = async (planned: JupiterZapInPlan): Promise<JupiterZapResult<JupiterZapIn>> => {
+        const swaps = await this.fetchSwaps(session, planned.requests);
+        return swaps.ok ? this.composeZapIn(session, params, planned, swaps.data) : swaps;
+      };
+      let isLighterTried = false;
+      result = await this.fit(session, plan, async (planned) => {
+        const usual = await attempt(planned);
+        if (isLighterTried || !isReason(usual, "too_large") || !session.oversized || !needsLighterVenue(session.oversized)) return usual;
+        isLighterTried = true;
+        const limits = params.maxAccounts?.length ? params.maxAccounts : POOL_ROUTE_LIMITS, lighterPlan = plan(limits[limits.length - 1], HEAVY_VENUES);
+        const lighter = lighterPlan.ok ? await attempt(lighterPlan.data) : lighterPlan;
+        // An outage says more than "does not fit"; a missing route does not.
+        return isReason(lighter, "no_route", "too_large") ? usual : lighter;
       }, () => POOL_ROUTE_LIMITS);
       if (!isReason(result, "no_route")) return result;
     }
@@ -309,7 +322,7 @@ export class JupiterZapClient {
     if (signal?.aborted) return abortedQuote();
     const forbidden = zapForbiddenAccounts(pool);
     const answers = await Promise.all(requests.map(async ({ tokenIndex, request }): Promise<JupiterZapResult<JupiterZapSwap>> => {
-      const id = `${request.inputMint.toBase58()}:${request.outputMint.toBase58()}:${request.amount}`, known = legs.get(id);
+      const id = `${request.inputMint.toBase58()}:${request.outputMint.toBase58()}:${request.amount}:${request.dynamicSwap}:${request.excludeDexes}`, known = legs.get(id);
       if (known && (isLargerFine || known.request.maxAccounts! <= request.maxAccounts!)) return zapOk({ tokenIndex, leg: known });
       let reply: unknown;
       try {
@@ -338,9 +351,9 @@ export class JupiterZapClient {
 
   /** Wallet, composition, Token-2022 extras and the size check. */
   private async finish<Z extends Zap>(
-    { pool, params }: Session, swaps: JupiterZapSwap[], compose: (wallet: ZapWallet, extraAccounts: AccountMeta[]) => JupiterZapResult<Z>, hookTail: (zap: Z) => Promise<AccountMeta[]>
+    session: Session, swaps: JupiterZapSwap[], compose: (wallet: ZapWallet, extraAccounts: AccountMeta[]) => JupiterZapResult<Z>, hookTail: (zap: Z) => Promise<AccountMeta[]>
   ): Promise<JupiterZapResult<Z>> {
-    const wallet = await loadZapWallet(this.reader, { pool, user: params.user, swaps, lookupTables: params.lookupTables });
+    const { pool, params } = session, wallet = await loadZapWallet(this.reader, { pool, user: params.user, swaps, lookupTables: params.lookupTables });
     if (!wallet.ok) return wallet;
     if (params.signal?.aborted) return abortedQuote();
     const draft = compose(wallet.data, []);
@@ -350,7 +363,9 @@ export class JupiterZapClient {
     const zap = tail.data.length ? compose(wallet.data, tail.data) : draft;
     if (!zap.ok) return zap;
     const compiled = this.compile(zap.data);
-    return compiled.ok ? zap : compiled;
+    if (compiled.ok) return zap;
+    session.oversized = zap.data;
+    return compiled;
   }
 
   /** Extra accounts for Token-2022 transfer hooks and memos; empty for almost every pool, then nothing is read. */
