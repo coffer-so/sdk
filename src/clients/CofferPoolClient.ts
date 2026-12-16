@@ -100,6 +100,17 @@ export class CofferPoolClient {
           });
   }
 
+  /**
+   * A client over a pool state the caller already has: quotes and builders
+   * work at once and always price this state. `rpc` is needed only for the
+   * methods that read the chain.
+   */
+  static fromSnapshot(config: CofferConfig, pool: PoolInfo, rpc?: CofferPoolClientParams["rpc"]): CofferPoolClient {
+    const client = new CofferPoolClient({ config, poolAddress: pool.address, rpc });
+    client.cache = pool;
+    return client;
+  }
+
   /** Last-fetched pool state. `undefined` before first `sync()`. */
   getCached(): PoolInfo | undefined {
     return this.cache;
