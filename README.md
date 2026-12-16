@@ -13,7 +13,7 @@ for the migration table. The on-chain PDA seed bytes (`"cubic_pool"`,
 
 ## Contract compatibility
 
-`@coffer_so/sdk` 2.1 targets the production v6.1 upgrade of the existing v5.1
+`@coffer_so/sdk` 2.1 and later target the production v6.1 upgrade of the existing v5.1
 factory. `getConfig("mainnet")` uses the four program addresses compiled into
 `contracts-v6.1` at `2a922f9`. Pool, LP mint and treasury addresses are stable
 across the upgrade. The SDK reads both the 1683-byte v5 layout and the 2304-byte
@@ -231,6 +231,7 @@ See `examples/*.ts`:
 - `03-quote-swap.ts` — swap quote with slippage
 - `06-single-token-deposit.ts` — planned single-token deposit: snapshot, plan, tail, packet budget
 - `08-backend-stats.ts` — statistics via CofferBackendClient
+- `09-jupiter-zap.ts` — Jupiter zap quote: routes, guarantees, transaction size
 
 Run: `npx ts-node examples/<name>.ts`.
 
@@ -287,6 +288,7 @@ original 401 is returned. The per-attempt timeout does not abort the underlying
 | Client / helpers | Public operations |
 | --- | --- |
 | `CofferPoolClient` | `sync`, `getCached`, `quoteSwap`, `quoteSeedDeposit`, `quoteAddLiquidity`, `quoteRemove`, `resolve*ExtraAccounts`, swap/add/remove transaction builders, `plannedZap` getter, `quotePlannedZap`, `parseEventsFromLogs` |
+| `JupiterZapClient` | `quoteZapIn`, `quoteZapOut`: any token to LP and back in one transaction, through Jupiter; with `compileJupiterZap`, `validateJupiterBuild`; see [JUPITER_ZAP.md](docs/JUPITER_ZAP.md) |
 | `PlannedZapClient` | `quote`, `replayAt`, `ensureUserTokenAccountIxs`, `resolveExtraAccounts`, `buildIx`, `buildTx`, `walletLookupAddresses`, `prepareWalletLookupTable`, `waitForWalletLookupTable`, `poolLookupTable`, `compileTransaction`; see [PLANNED_ZAP.md](docs/PLANNED_ZAP.md) |
 | `PoolFactoryClient` | `buildDeployPoolTx`, `buildInitializeConfigTx`, `initializePoolIx` |
 | `AdminClient` | Treasury initialization/rotation, supervisor, fee collection/withdrawals, pool configuration/activation/ALT, STLD helper SOL / token-account recovery, program upgrades/authority transfer/freeze/close; all 58 protocol-admin instructions |

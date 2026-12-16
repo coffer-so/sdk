@@ -4,6 +4,7 @@ export * from "./CofferPoolClient";
 export * from "./tx-builders";
 export * from "./versioned";
 export * from "./plannedZap";
+export * from "./jupiterZap";
 export * from "./extra-accounts";
 export * from "./PoolFactoryClient";
 export * from "./AdminClient";

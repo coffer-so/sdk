@@ -3,6 +3,23 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## 2.2.0 — Jupiter zaps
+
+Additive; everything of 2.1.1 works unchanged. Guide: [docs/JUPITER_ZAP.md](docs/JUPITER_ZAP.md).
+
+- `JupiterZapClient`: `quoteZapIn` (any token to LP) and `quoteZapOut` (LP to any token) as one
+  transaction with one signature. Jupiter trades the pool's tokens; the pool takes over what Jupiter does not
+  trade or what does not fit. The app supplies `fetchBuild`, the SDK makes no request to Jupiter itself.
+- Each step spends only what the step before it guarantees on chain, so earlier balances of the wallet are never
+  used. The surplus is reported as `leftovers`.
+- `validateJupiterBuild`: strict check of a Jupiter `/swap/v2/build` reply against its request.
+- `compileJupiterZap`: one unsigned v0 transaction. Refuses more than 1232 bytes with a wallet reserve of 128,
+  more than 64 accounts, more inner instructions than the runtime runs, and any second signer.
+- Building blocks: `planJupiterZapIn`, `planJupiterZapOut`, `quoteExit` (exit payout and the pool after it),
+  `loadZapWallet`, `composeJupiterZapIn`, `composeJupiterZapOut`, `selectLookupTables`, `buildTokenBalanceGuardIx`,
+  `zapComputeUnitLimit`, `zapInImbalance`, `zapForbiddenAccounts`, `jupiterBuildQuery`.
+- `CofferPoolClient.fromSnapshot(config, pool)`: quotes and builders over a pool state you already have.
+
 ## 2.1.1 — backend pool summaries
 
 - `listPools()` follows pool-list pagination. Both `listPools()` and `getPool()`
