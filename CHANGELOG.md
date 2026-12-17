@@ -3,6 +3,16 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## 2.2.0 — Pool campaigns ("Pool Cup")
+
+Needs the backend with pool campaigns (December 2026); see [POOL_CAMPAIGNS.md](docs/POOL_CAMPAIGNS.md).
+No breaking change.
+
+- NEW `CofferBackendClient` methods: `getPoolCampaigns()`, `getPoolCampaignInfo(campaign)`,
+  `getPoolCampaignLeaderboard(campaign, page, limit)` (public) and `getMyPoolCampaign(campaign)` (SIWS).
+- NEW types `PoolCampaignPrize`, `PoolCampaignListEntry`, `PoolCampaignPoolRow`, `PoolCampaignInfo`,
+  `PoolCampaignLeaderboard`, `PoolCampaignMe`.
+
 ## 2.1.0 — LP token metadata kept by the backend; atomic deploy keeps the seed log under the cap
 
 Needs the backend with LP token metadata (December 2026); see

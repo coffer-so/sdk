@@ -455,6 +455,98 @@ export interface CampaignSnapshotUserResponse {
   totalRanked: number;
 }
 
+// ── Pool campaigns ("Pool Cup") ──
+
+/**
+ * A prize place of a pool campaign. Prizes are paid as liquidity added to
+ * the winning pool (manually, after the end).
+ */
+export interface PoolCampaignPrize {
+  place: number;
+  usd: number;
+}
+
+/** `GET /api/campaign/pools`: one pool campaign, newest first. */
+export interface PoolCampaignListEntry {
+  campaign: string;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  prizePoolUsd: number;
+  ended: boolean;
+  /** Frozen results exist (a few hours after `endsAt`). */
+  finalized: boolean;
+  finalizedAt: string | null;
+}
+
+/** A row of the pool leaderboard (also `teamPick.pool`, `me.pools`). */
+export interface PoolCampaignPoolRow {
+  /** Positional place: votes desc, then TVL desc. */
+  place: number;
+  poolAddress: string;
+  poolName: string;
+  lpSymbol: string | null;
+  /** LP token image (the pool avatar); null when the pool has none. */
+  imageUrl: string | null;
+  /** The pool's creator; `profile` null → show the shortened address. */
+  creator: { address: string; profile: UserProfileCard | null };
+  /** Wallets whose own position in the pool is worth `minVoteUsd` or more (creator and transfer-only holders excluded). */
+  votes: number;
+  tvlUsd: number | null;
+  /** Prize of the place; 0 outside the prize places or without votes. */
+  prizeUsd: number;
+  /** Team pick prize when this pool is the pick, else 0. */
+  teamPickUsd: number;
+}
+
+/** `GET /api/campaign/pools/:campaign/info`. */
+export interface PoolCampaignInfo {
+  campaign: string;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  /** Server-computed — use it for the countdown. */
+  msUntilEnd: number;
+  ended: boolean;
+  finalized: boolean;
+  finalizedAt: string | null;
+  /** The moment the positions are read at (now while live, `endsAt` once frozen). */
+  asOf: string;
+  prizePoolUsd: number;
+  prizes: PoolCampaignPrize[];
+  minVoteUsd: number;
+  poolsEntered: number;
+  /** Sum of the votes of all cup pools. */
+  totalVotes: number;
+  /** Distinct wallets that are a vote in at least one cup pool. */
+  uniqueVoters: number;
+  /** `pool` stays null until the team announces its pick. */
+  teamPick: { usd: number; pool: PoolCampaignPoolRow | null };
+}
+
+/** `GET /api/campaign/pools/:campaign/leaderboard`. */
+export interface PoolCampaignLeaderboard {
+  campaign: string;
+  finalized: boolean;
+  asOf: string;
+  total: number;
+  page: number;
+  limit: number;
+  data: PoolCampaignPoolRow[];
+}
+
+/** `GET /api/campaign/pools/:campaign/me` (SIWS): the wallet's own cup pools. */
+export interface PoolCampaignMe {
+  campaign: string;
+  ended: boolean;
+  finalized: boolean;
+  /** Pools the wallet created, by place; empty = no pool in the cup yet. */
+  pools: PoolCampaignPoolRow[];
+  best: PoolCampaignPoolRow | null;
+  /** Place prizes + Team pick of all its pools. */
+  wonUsd: number;
+}
+
 // ── Platform stats ──
 
 export interface PlatformStatsResponse {
@@ -2318,6 +2410,43 @@ export class CofferBackendClient {
   ): Promise<SdkResult<CampaignSnapshotUserResponse>> {
     return this.get<CampaignSnapshotUserResponse>(
       `/api/campaign/${encodeURIComponent(campaign)}/user/${encodeURIComponent(address)}`,
+    );
+  }
+
+  // ── Pool campaigns ("Pool Cup") ──
+
+  /** Every pool campaign, newest first. Public. */
+  getPoolCampaigns(): Promise<SdkResult<PoolCampaignListEntry[]>> {
+    return this.get<PoolCampaignListEntry[]>("/api/campaign/pools");
+  }
+
+  /**
+   * Pool campaign card: window, server-side countdown, prizes, pools
+   * entered, votes and the Team pick. Live until the end, then the frozen
+   * result (`finalized`). Public; 404 for an unknown slug.
+   */
+  getPoolCampaignInfo(campaign: string): Promise<SdkResult<PoolCampaignInfo>> {
+    return this.get<PoolCampaignInfo>(
+      `/api/campaign/pools/${encodeURIComponent(campaign)}/info`,
+    );
+  }
+
+  /** Pool leaderboard: every cup pool by votes, paginated. Public. */
+  getPoolCampaignLeaderboard(
+    campaign: string,
+    page: number = 1,
+    limit: number = 20,
+  ): Promise<SdkResult<PoolCampaignLeaderboard>> {
+    const qs = new URLSearchParams({ page: String(page), limit: String(limit) });
+    return this.get<PoolCampaignLeaderboard>(
+      `/api/campaign/pools/${encodeURIComponent(campaign)}/leaderboard?${qs.toString()}`,
+    );
+  }
+
+  /** The authenticated wallet's cup pools (as their creator) and what they won. Requires SIWS auth. */
+  getMyPoolCampaign(campaign: string): Promise<SdkResult<PoolCampaignMe>> {
+    return this.get<PoolCampaignMe>(
+      `/api/campaign/pools/${encodeURIComponent(campaign)}/me`,
     );
   }
 
