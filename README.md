@@ -114,9 +114,13 @@ examples/     Runnable scripts demonstrating each capability
 `RpcClient` starts with its last successful endpoint and rotates through
 `config.defaults.rpcEndpoints` after a retryable failure.
 If one endpoint times out or returns a transient provider error, the SDK tries
-the next endpoint instead of waiting on the same RPC. Mainnet defaults are
+the next endpoint instead of waiting on the same RPC; after `primaryRetryMs`
+(30 s) on a fallback it tries the first endpoint again. Mainnet defaults are
 no-key public endpoints; production frontends should prepend their paid RPC via
-`getConfig("mainnet", { rpcEndpoints: [...] })`.
+`getConfig("mainnet", { rpcEndpoints: [...] })`. A single
+`getConfig("mainnet", { rpcEndpoint })` is used alone; add
+`appendPublicRpcFallbacks: true` to fall back to the public defaults.
+`RpcClient` `headers` are never sent to those public defaults.
 
 Client sync and quote methods return `SdkResult<T>`: `{ ok: true, data }` or
 `{ ok: false, error: { code, humanMessage, cause? } }`. Pure math, parsers and

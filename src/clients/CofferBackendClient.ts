@@ -79,10 +79,29 @@ export interface SwapRouteEntry {
   tokenOutIndex: number;
   vaultIn: string | null;
   vaultOut: string | null;
+  /**
+   * Mint of the leg's input / output token, so the signer can check that
+   * `tokenInIndex` / `tokenOutIndex` point at the mints it asked for before
+   * building the swap. Backend of the December 2026 security release;
+   * absent on older backends.
+   */
+  tokenInMint?: string;
+  tokenOutMint?: string;
+  /**
+   * Account layout of the leg's pool (which instruction builder to use).
+   * Same backend release as `tokenInMint`; absent on older backends.
+   */
+  poolLayout?: "v5" | "v6" | "v6.1";
 }
 
 export interface SwapRouteResponse {
   routes: SwapRouteEntry[];
+  /**
+   * The `amountIn` of the request, echoed back: compare it with what you
+   * asked before signing (`totalAmountIn` is what the legs spend). Backend
+   * of the December 2026 security release; absent on older backends.
+   */
+  requestedAmountIn?: string;
   totalAmountIn: string;
   totalExpectedOut: string;
   /** Total raw minimum received after slippage (sum of per-leg
@@ -1826,26 +1845,40 @@ export interface PoolAdminBoostPreview {
   prefund: { liquidityRaw: string; requiredRaw: string; depositRaw: string; fullyFunded: boolean; payoutLimitOk: boolean; payoutLimitMinPerDayRaw: string } | null;
 }
 
+/**
+ * Every `code` the backend's rewards module answers on `/api/rewards/*` and
+ * `/api/pools/admin/:address/boosts/*` (backend `src/rewards`, docs/BOOSTS.md
+ * §5 and §9). The single source of `RewardVoucherErrorCode` and of what
+ * `getRewardsApiError` recognises, so the two cannot drift apart.
+ */
+export const REWARD_VOUCHER_ERROR_CODES = [
+  "unknown_campaign", // 404
+  "campaign_closed", // 410
+  "not_funded", // 409 (pool admin boosts)
+  "payout_limit_low", // 409
+  "cap_required", // 400
+  "cap_without_price", // 400
+  "budget_too_small", // 400
+  "not_your_campaign", // 403
+  "not_your_pool", // 400
+  "campaign_checks", // 400 (with `checks`)
+  "campaign_registered", // 409 registerPoolAdminCampaign: the campaign is registered already
+  "campaign_live", // 409 registerPoolAdminCampaign: a live campaign of this admin and mint exists
+  "campaign_generations", // 400 getPoolAdminCampaignParams: no free campaign address left
+  "paused", // 409 updatePoolAdminBoost: cap change while the boost waits for funding
+  "not_protocol_campaign", // 400 protocol admin routes on a pool admin's campaign
+  "boosts_off", // 503
+  "nothing_accrued", // 404
+  "already_claimed", // 409
+  "change_pending", // 409
+  "issuance_paused", // 423
+  "signer_mismatch", // 423
+  "signing_off", // 503
+  "ledger_check", // 503
+] as const;
+
 /** `code` of a `/api/rewards/*` error answer (`{ statusCode, code, message }`). */
-export type RewardVoucherErrorCode =
-  | "unknown_campaign" // 404
-  | "campaign_closed" // 410
-  | "not_funded" // 409 (pool admin boosts)
-  | "payout_limit_low" // 409
-  | "cap_required" // 400
-  | "cap_without_price" // 400
-  | "budget_too_small" // 400
-  | "not_your_campaign" // 403
-  | "not_your_pool" // 400
-  | "campaign_checks" // 400
-  | "boosts_off" // 503
-  | "nothing_accrued" // 404
-  | "already_claimed" // 409
-  | "change_pending" // 409
-  | "issuance_paused" // 423
-  | "signer_mismatch" // 423
-  | "signing_off" // 503
-  | "ledger_check"; // 503
+export type RewardVoucherErrorCode = (typeof REWARD_VOUCHER_ERROR_CODES)[number];
 
 /** The JSON body of a `/api/rewards/*` error. */
 /**
@@ -1875,27 +1908,19 @@ export interface RewardsApiError {
   body: RewardsApiErrorBody | null;
 }
 
-const REWARD_VOUCHER_ERROR_CODES: ReadonlySet<string> = new Set([
-  "unknown_campaign",
-  "nothing_accrued",
-  "already_claimed",
-  "change_pending",
-  "issuance_paused",
-  "signer_mismatch",
-  "signing_off",
-  "ledger_check",
-]);
+const KNOWN_REWARD_ERROR_CODES: ReadonlySet<string> = new Set(REWARD_VOUCHER_ERROR_CODES);
 
 /**
  * The HTTP status and the backend `code` of a failed rewards call
  * (`getRewardBoosts`, `getRewardCampaigns`, `getWalletRewards`,
- * `requestRewardVoucher`); null when no HTTP answer came back.
+ * `requestRewardVoucher` and the pool admin boost methods); null when no
+ * HTTP answer came back. `code` is one of `REWARD_VOUCHER_ERROR_CODES`.
  */
 export function getRewardsApiError(error: SdkError): RewardsApiError | null {
   const cause = error.cause as { status?: unknown; body?: unknown } | null | undefined;
   if (!cause || typeof cause.status !== "number") return null;
   const body = cause.body && typeof cause.body === "object" ? (cause.body as RewardsApiErrorBody) : null;
-  const code = typeof body?.code === "string" && REWARD_VOUCHER_ERROR_CODES.has(body.code) ? (body.code as RewardVoucherErrorCode) : null;
+  const code = typeof body?.code === "string" && KNOWN_REWARD_ERROR_CODES.has(body.code) ? (body.code as RewardVoucherErrorCode) : null;
   const raw = body ? body.message ?? body.error : undefined;
   const message = Array.isArray(raw) ? raw.join("; ") : typeof raw === "string" ? raw : "";
   return { status: cause.status, code, message: message || error.humanMessage, body };
@@ -2079,12 +2104,30 @@ export interface AuthTokens {
  * `humanMessage` reads "METHOD path → HTTP nnn …"), and so are a request
  * the runtime refused to send (invalid URL or header value: `unknown` with
  * the original message) and a 2xx body that is not JSON
- * (`backend_invalid_response`). `claimAttribution` and
- * `requestRewardVoucher` retry only transport errors and timeouts; `verifySignature` and `verifyTransaction` retry only
- * HTTP 429 (the nonce is single-use, and a 5xx, a transport error or a
- * timeout may come after the server already consumed it). Between attempts
- * the client waits 200 ms, then 500 ms; `getPublicPortfolioChart` alone
- * waits 2 s both times (the backend's `Retry-After` for a busy chart).
+ * (`backend_invalid_response`). A timed-out attempt is aborted (its
+ * `fetch` gets an `AbortSignal`) before the next one starts.
+ *
+ * That default holds for reads (GET), PUTs (they set a value) and the POSTs
+ * documented as idempotent (`joinCampaign`, `recordAttributionLanding`,
+ * `createLpMetadataDraft`, the image/avatar removals,
+ * `refreshPoolAdminCampaign`, `previewPoolAdminBoost`). Every other POST
+ * and DELETE — `createPool`, `bindReferral`, `registerPoolAdminCampaign`,
+ * `createPoolAdminBoost`, `stopPoolAdminBoost`, `cancelPoolAdminBoost`,
+ * `updatePoolAdminBoost` and the generic `post` — is re-sent only after
+ * HTTP 429 (answered before the handler ran): after a timeout, a lost
+ * answer or a 5xx the server may already have applied it, so the result is
+ * the error and the outcome is unknown — read the state back (`getPool`,
+ * `getPoolAdminBoosts`, …) before sending it again. `claimAttribution` and
+ * `requestRewardVoucher` retry only transport errors and timeouts (the
+ * backend deduplicates them); `verifySignature` and `verifyTransaction`
+ * retry only HTTP 429 (the nonce is single-use). Between attempts the
+ * client waits 200 ms, then 500 ms; `getPublicPortfolioChart` alone waits
+ * 2 s both times (the backend's `Retry-After` for a busy chart).
+ *
+ * Path parameters are percent-encoded; a numeric id that is not a
+ * non-negative safe integer is `invalid_input` without a request, and so are
+ * a path parameter of "", "." or ".." (fetch would resolve it into another
+ * route) and a body that `JSON.stringify` refuses (a `bigint`, a cycle).
  *
  * A failed refresh clears the tokens and calls `onAuthExpired` only when the
  * backend rejected the refresh token (HTTP 400/401). If the refresh got no
@@ -2110,12 +2153,52 @@ export class CofferBackendClient {
     this.onAuthExpired = params.onAuthExpired;
   }
 
-  listPools(): Promise<SdkResult<PoolSummary[]>> {
-    return this.get<PoolSummary[]>("/api/pools");
+  /**
+   * Every pool as `PoolSummary`. The backend answers pages of
+   * `{ success, data, hasMore, totalCount }` with entity field names
+   * (`poolAddress`, `mintAddress`, percent `weight`); this follows the pages
+   * and maps each row. An older backend's flat array is taken as is. A row
+   * without an address, `poolEnabled` or token mints/weights is a
+   * `parse_failure`, not a partial list.
+   */
+  async listPools(): Promise<SdkResult<PoolSummary[]>> {
+    const pools: PoolSummary[] = [];
+    // Offset paging over `pinned DESC, createdAt DESC`: a pool registered
+    // between two pages shifts every row down, so the last pool of a page
+    // comes again on the next one. Keep the first copy of each address; the
+    // offset still counts rows fetched, not unique pools.
+    const seen = new Set<string>();
+    let fetched = 0;
+    let path = "/api/pools";
+    for (;;) {
+      const page = await this.get<PoolSummaryRow[] | { data: PoolSummaryRow[]; hasMore?: boolean }>(path);
+      if (!page.ok) return page;
+      const body = page.data;
+      const rows = Array.isArray(body) ? body : body?.data;
+      if (!Array.isArray(rows)) return err("parse_failure", "Invalid pool list from backend");
+      for (const row of rows) {
+        const pool = toPoolSummary(row);
+        if (!pool) return err("parse_failure", "Invalid pool summary from backend");
+        if (seen.has(pool.address)) continue;
+        seen.add(pool.address);
+        pools.push(pool);
+      }
+      fetched += rows.length;
+      if (Array.isArray(body) || !body.hasMore) return ok(pools);
+      // `hasMore` with an empty page would loop forever on the same offset.
+      if (!rows.length) return err("parse_failure", "Backend returned an empty intermediate pool page");
+      path = `/api/pools?limit=${rows.length}&offset=${fetched}`;
+    }
   }
 
-  getPool(addr: string): Promise<SdkResult<PoolSummary>> {
-    return this.get<PoolSummary>(`/api/pools/${addr}`);
+  /** One pool as `PoolSummary` (the backend's `{ success, data }` unwrapped and mapped as in `listPools`). */
+  async getPool(addr: string): Promise<SdkResult<PoolSummary>> {
+    const result = await this.get<PoolSummaryRow | { data: PoolSummaryRow }>(`/api/pools/${this.seg(addr)}`);
+    if (!result.ok) return result;
+    const body = result.data;
+    if (!body || typeof body !== "object") return err("parse_failure", "Invalid pool summary from backend");
+    const pool = toPoolSummary("data" in body ? body.data : body);
+    return pool ? ok(pool) : err("parse_failure", "Invalid pool summary from backend");
   }
 
   /**
@@ -2132,7 +2215,7 @@ export class CofferBackendClient {
   }
 
   getPoolRaw(addr: string): Promise<SdkResult<unknown>> {
-    return this.getDataField<unknown>(`/api/pools/${addr}`);
+    return this.getDataField<unknown>(`/api/pools/${this.seg(addr)}`);
   }
 
   /**
@@ -2144,7 +2227,10 @@ export class CofferBackendClient {
    * succeeded. On a backend with LP metadata (December 2026) the
    * registration activates the pool's draft, and the pool object carries
    * `lpToken` (`LpTokenView`), `lpSymbol`, `lpOnchainUri` and
-   * `lpMetadataUri`. Requires authentication.
+   * `lpMetadataUri`. Requires authentication. Not re-sent after a timeout
+   * or a 5xx (the registration may have gone through): on
+   * `backend_unavailable` / `rpc_timeout` read `getPool` before sending it
+   * again.
    */
   createPool<T>(body: unknown): Promise<SdkResult<T>> {
     return this.postDataField<T>("/api/pools", body);
@@ -2168,11 +2254,12 @@ export class CofferBackendClient {
   }
 
   getTopTokens<T>(limit: number = 20): Promise<SdkResult<T>> {
-    return this.getDataField<T>(`/api/pools/top-tokens?limit=${limit}`);
+    const qs = new URLSearchParams({ limit: String(limit) });
+    return this.getDataField<T>(`/api/pools/top-tokens?${qs.toString()}`);
   }
 
   getPoolTxStats<T>(addr: string): Promise<SdkResult<T>> {
-    return this.getDataField<T>(`/api/pools/${addr}/tx-stats`);
+    return this.getDataField<T>(`/api/pools/${this.seg(addr)}/tx-stats`);
   }
 
   /**
@@ -2196,7 +2283,7 @@ export class CofferBackendClient {
     });
     if (options?.type) qs.set("type", options.type);
     if (options?.user) qs.set("user", options.user);
-    return this.getDataField<T>(`/api/pools/${addr}/transactions?${qs.toString()}`);
+    return this.getDataField<T>(`/api/pools/${this.seg(addr)}/transactions?${qs.toString()}`);
   }
 
   getSwapRoute(
@@ -2279,7 +2366,7 @@ export class CofferBackendClient {
    * returning the same status with the original join time.
    */
   joinCampaign(): Promise<SdkResult<CampaignStatusResponse>> {
-    return this.post<CampaignStatusResponse>("/api/campaign/join", {});
+    return this.requestWithRefresh<CampaignStatusResponse>("POST", "/api/campaign/join", {}, {}, false, true);
   }
 
   /** Participation status of the authenticated wallet (requires SIWS auth). */
@@ -2347,12 +2434,14 @@ export class CofferBackendClient {
     page: number = 1,
     limit: number = 20,
   ): Promise<SdkResult<EpochSnapshotResponse>> {
+    const ep = this.seg(epoch);
+    if (ep === undefined) return invalidPathParam("epoch", epoch);
     const qs = new URLSearchParams({
       page: String(page),
       limit: String(limit),
     });
     return this.get<EpochSnapshotResponse>(
-      `/api/leaderboard/epoch/${epoch}?${qs.toString()}`,
+      `/api/leaderboard/epoch/${ep}?${qs.toString()}`,
     );
   }
 
@@ -2365,8 +2454,10 @@ export class CofferBackendClient {
     epoch: number,
     address: string,
   ): Promise<SdkResult<EpochSnapshotUser>> {
+    const ep = this.seg(epoch);
+    if (ep === undefined) return invalidPathParam("epoch", epoch);
     return this.getDataField<EpochSnapshotUser>(
-      `/api/leaderboard/epoch/${epoch}/user/${encodeURIComponent(address)}`,
+      `/api/leaderboard/epoch/${ep}/user/${this.seg(address)}`,
     );
   }
 
@@ -2463,7 +2554,7 @@ export class CofferBackendClient {
   ): Promise<SdkResult<StatsSeries>> {
     const qs = new URLSearchParams({ window, unit });
     if (poolAddr) qs.set("pool", poolAddr);
-    return this.get<StatsSeries>(`/api/stats/${kind}?${qs.toString()}`);
+    return this.get<StatsSeries>(`/api/stats/${this.seg(kind)}?${qs.toString()}`);
   }
 
   // ── Pool admin (auth required) ──
@@ -2573,6 +2664,8 @@ export class CofferBackendClient {
     return this.postDataField<PoolImageResponse>(
       `/api/pools/admin/${encodeURIComponent(poolAddress)}/image/remove`,
       {},
+      false,
+      true,
     );
   }
 
@@ -2586,7 +2679,7 @@ export class CofferBackendClient {
   // in `error.cause.code`; the HTTP status is `error.cause.status`.
 
   private lpMetadataPath(poolAddress: string, rest = ""): string {
-    return `/api/pools/admin/${encodeURIComponent(poolAddress)}/lp-metadata${rest}`;
+    return `/api/pools/admin/${this.seg(poolAddress)}/lp-metadata${rest}`;
   }
 
   /**
@@ -2619,9 +2712,11 @@ export class CofferBackendClient {
   createLpMetadataDraft(
     body: LpMetadataDraftBody,
   ): Promise<SdkResult<LpMetadataView>> {
+    // Sending it again from the same wallet updates the same draft.
     return this.postDataField<LpMetadataView>(
       "/api/pools/lp-metadata/drafts",
       body,
+      true,
       true,
     );
   }
@@ -2752,7 +2847,7 @@ export class CofferBackendClient {
    * requires authentication. Shares the 429 limit of `uploadLpImage`.
    */
   removeLpImage(poolAddress: string): Promise<SdkResult<LpMetadataView>> {
-    return this.postDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/image/remove"), {}, true);
+    return this.postDataField<LpMetadataView>(this.lpMetadataPath(poolAddress, "/image/remove"), {}, true, true);
   }
 
   // ── Referral ──
@@ -2761,7 +2856,8 @@ export class CofferBackendClient {
    * Bind the authenticated user as a referral of the given referrer.
    * The code can be a wallet address or a custom referral code.
    * Optionally pass UTM parameters from the referral link for analytics.
-   * Requires authentication (setTokens must be called first).
+   * Requires authentication (setTokens must be called first). Not re-sent
+   * after a timeout or a 5xx: read `getReferralStatus` before binding again.
    */
   bindReferral(
     code: string,
@@ -2836,9 +2932,14 @@ export class CofferBackendClient {
       body.referrer = input.referrer.slice(0, ATTRIBUTION_MAX_REFERRER_LEN);
     }
     if (input.ts !== undefined) body.ts = input.ts;
-    return this.post<AttributionLandingResponse>(
+    // The backend deduplicates by touchId: safe to re-send.
+    return this.requestWithRefresh<AttributionLandingResponse>(
+      "POST",
       "/api/attribution/landing",
       body,
+      {},
+      false,
+      true,
     );
   }
 
@@ -2966,7 +3067,7 @@ export class CofferBackendClient {
    * Requires authentication (setTokens must be called first).
    */
   removeAvatar(): Promise<SdkResult<MyProfile>> {
-    return this.post<MyProfile>("/api/profile/me/avatar/remove", {});
+    return this.requestWithRefresh<MyProfile>("POST", "/api/profile/me/avatar/remove", {}, {}, false, true);
   }
 
   // ── Portfolio (auth required) ──
@@ -2993,8 +3094,9 @@ export class CofferBackendClient {
   getPortfolioHistory(
     range: "7d" | "30d" | "90d" | "all" = "30d",
   ): Promise<SdkResult<PortfolioHistoryResponse>> {
+    const qs = new URLSearchParams({ range });
     return this.get<PortfolioHistoryResponse>(
-      `/api/portfolio/history?range=${range}`,
+      `/api/portfolio/history?${qs.toString()}`,
     );
   }
 
@@ -3365,8 +3467,8 @@ export class CofferBackendClient {
     if (options?.range) qs.set("range", options.range);
     if (options?.basis) qs.set("basis", options.basis);
     const query = qs.toString();
-    return this.get<PoolChartResponse>(
-      `/api/pools/${poolAddress}/chart${query ? `?${query}` : ""}`,
+    return this.getUnwrapped<PoolChartResponse>(
+      `/api/pools/${this.seg(poolAddress)}/chart${query ? `?${query}` : ""}`,
     );
   }
 
@@ -3391,8 +3493,8 @@ export class CofferBackendClient {
     if (options?.range) qs.set("range", options.range);
     if (options?.token) qs.set("token", options.token);
     const query = qs.toString();
-    return this.get<PoolTokenChartResponse>(
-      `/api/pools/${poolAddress}/token-chart${query ? `?${query}` : ""}`,
+    return this.getUnwrapped<PoolTokenChartResponse>(
+      `/api/pools/${this.seg(poolAddress)}/token-chart${query ? `?${query}` : ""}`,
     );
   }
 
@@ -3552,10 +3654,16 @@ export class CofferBackendClient {
     return this.requestWithRefresh<T>("GET", path, undefined, retry);
   }
 
+  /**
+   * Generic POST. Re-sent only after HTTP 429: a POST is not assumed to be
+   * idempotent, so after a timeout, a lost answer or a 5xx the error is
+   * returned and the outcome is unknown.
+   */
   post<T>(path: string, body: unknown): Promise<SdkResult<T>> {
     return this.requestWithRefresh<T>("POST", path, body);
   }
 
+  /** Generic PUT, retried like a GET (a PUT sets a value). */
   put<T>(path: string, body: unknown): Promise<SdkResult<T>> {
     return this.requestWithRefresh<T>("PUT", path, body);
   }
@@ -3571,10 +3679,12 @@ export class CofferBackendClient {
   // `depositRaw`), `payout_limit_low` (409), `cap_required` /
   // `cap_without_price` / `budget_too_small` (400), `not_your_campaign` /
   // `not_your_pool` (403 / 400), `campaign_checks` (400, with `checks`),
-  // `boosts_off` / `signing_off` (503).
+  // `campaign_registered` / `campaign_live` (409, registering),
+  // `campaign_generations` (400, campaign params), `paused` (409, a cap
+  // change on a boost waiting for funding), `boosts_off` / `signing_off` (503).
 
   private poolBoostsPath(poolAddress: string, rest = ""): string {
-    return `/api/pools/admin/${encodeURIComponent(poolAddress)}/boosts${rest}`;
+    return `/api/pools/admin/${this.seg(poolAddress)}/boosts${rest}`;
   }
 
   /** Boosts of the pool (yours and the protocol's) and your campaigns with their funding now. */
@@ -3589,7 +3699,7 @@ export class CofferBackendClient {
 
   /** Register your campaign once it is on chain (finalized). */
   registerPoolAdminCampaign(poolAddress: string, body: { address: string; label?: string; note?: string }): Promise<SdkResult<PoolAdminCampaign>> {
-    return this.requestWithRefresh<PoolAdminCampaign>("POST", this.poolBoostsPath(poolAddress, "/campaigns"), body, {}, true);
+    return this.requestWithRefresh<PoolAdminCampaign>("POST", this.poolBoostsPath(poolAddress, "/campaigns"), body, {}, true, false);
   }
 
   /** Your campaigns with their funding now (owed, committed, required, what to deposit, what you may withdraw, the payout limit). */
@@ -3599,32 +3709,47 @@ export class CofferBackendClient {
 
   /** Re-read your campaign from the chain after a deposit, a withdrawal or a limit change. */
   refreshPoolAdminCampaign(poolAddress: string, campaignId: number): Promise<SdkResult<PoolAdminCampaign>> {
-    return this.requestWithRefresh<PoolAdminCampaign>("POST", this.poolBoostsPath(poolAddress, `/campaigns/${campaignId}/refresh`), {}, {}, true);
+    const id = this.seg(campaignId);
+    if (id === undefined) return invalidPathParam("campaignId", campaignId);
+    // A re-read of the chain: safe to re-send.
+    return this.requestWithRefresh<PoolAdminCampaign>("POST", this.poolBoostsPath(poolAddress, `/campaigns/${id}/refresh`), {}, {}, true, true);
   }
 
   /** APR and spend for these terms, and what your campaign must hold to start them. `capBps` only for a reward token with a price. */
   previewPoolAdminBoost(poolAddress: string, body: PoolAdminBoostTerms): Promise<SdkResult<PoolAdminBoostPreview>> {
-    return this.requestWithRefresh<PoolAdminBoostPreview>("POST", this.poolBoostsPath(poolAddress, "/preview"), body, {}, true);
+    // Computes only, stores nothing: safe to re-send.
+    return this.requestWithRefresh<PoolAdminBoostPreview>("POST", this.poolBoostsPath(poolAddress, "/preview"), body, {}, true, true);
   }
 
-  /** Create a boost on the pool from your campaign: it must already hold what it owes plus every budget (this one included). */
+  /**
+   * Create a boost on the pool from your campaign: it must already hold what it owes plus every budget (this one included).
+   * Not re-sent after a timeout or a 5xx (a second boost of the campaign is a 409): on `backend_unavailable` /
+   * `rpc_timeout` read `getPoolAdminBoosts` before creating it again.
+   */
   createPoolAdminBoost(poolAddress: string, body: PoolAdminBoostTerms & { label?: string; note?: string }): Promise<SdkResult<PoolAdminBoostView>> {
-    return this.requestWithRefresh<PoolAdminBoostView>("POST", this.poolBoostsPath(poolAddress), body, {}, true);
+    return this.requestWithRefresh<PoolAdminBoostView>("POST", this.poolBoostsPath(poolAddress), body, {}, true, false);
   }
 
   /** New terms: a raise (budget, cap, end) waits 1 h and must be on the campaign; a cut starts at the next hour. */
   updatePoolAdminBoost(poolAddress: string, boostId: number, body: { budgetRaw?: string; capBps?: number; endAt?: string; note?: string }): Promise<SdkResult<PoolAdminBoostView>> {
-    return this.requestWithRefresh<PoolAdminBoostView>("PUT", this.poolBoostsPath(poolAddress, `/${boostId}`), body, {}, true);
+    const id = this.seg(boostId);
+    if (id === undefined) return invalidPathParam("boostId", boostId);
+    // Each change is queued by the backend (a raise waits an hour): not re-sent after an unknown outcome.
+    return this.requestWithRefresh<PoolAdminBoostView>("PUT", this.poolBoostsPath(poolAddress, `/${id}`), body, {}, true, false);
   }
 
   /** Stop your boost at the next hour; what it has not handed out stays in your campaign. */
   stopPoolAdminBoost(poolAddress: string, boostId: number, note?: string): Promise<SdkResult<PoolAdminBoostView>> {
-    return this.requestWithRefresh<PoolAdminBoostView>("POST", this.poolBoostsPath(poolAddress, `/${boostId}/stop`), note ? { note } : {}, {}, true);
+    const id = this.seg(boostId);
+    if (id === undefined) return invalidPathParam("boostId", boostId);
+    return this.requestWithRefresh<PoolAdminBoostView>("POST", this.poolBoostsPath(poolAddress, `/${id}/stop`), note ? { note } : {}, {}, true, false);
   }
 
   /** Cancel your boost before its first hour. */
   cancelPoolAdminBoost(poolAddress: string, boostId: number): Promise<SdkResult<PoolAdminBoostView>> {
-    return this.requestWithRefresh<PoolAdminBoostView>("DELETE", this.poolBoostsPath(poolAddress, `/${boostId}`), undefined, {}, true);
+    const id = this.seg(boostId);
+    if (id === undefined) return invalidPathParam("boostId", boostId);
+    return this.requestWithRefresh<PoolAdminBoostView>("DELETE", this.poolBoostsPath(poolAddress, `/${id}`), undefined, {}, true, false);
   }
 
   // ── Private: HTTP layer with auto-refresh ──
@@ -3642,15 +3767,16 @@ export class CofferBackendClient {
     body?: unknown,
     retry: RetryOptions = {},
     errorBody = false,
+    idempotent: boolean = method === "GET" || method === "PUT",
   ): Promise<SdkResult<T>> {
-    const result = await this.rawRequest<T>(method, path, body, retry, errorBody);
+    const result = await this.rawRequest<T>(method, path, body, retry, errorBody, idempotent);
 
     // Don't auto-refresh for auth endpoints themselves
     const isAuthPath = path.startsWith("/api/auth/");
     if (!isAuthPath && !result.ok && this.is401(result) && this.refreshToken) {
       const refreshed = await this.tryRefresh();
       if (refreshed) {
-        return this.rawRequest<T>(method, path, body, retry, errorBody);
+        return this.rawRequest<T>(method, path, body, retry, errorBody, idempotent);
       }
     }
 
@@ -3661,6 +3787,12 @@ export class CofferBackendClient {
    * `errorBody`: on a non-2xx answer also read the JSON body into
    * `cause.body` (and its string `code` into `cause.code`); a body that is
    * not JSON is ignored.
+   *
+   * `idempotent`: false (POST / DELETE unless the method says otherwise)
+   * re-sends only after HTTP 429 when the caller set no `shouldRetry` — a
+   * timeout, a lost answer or a 5xx may come after the server applied the
+   * request, and a duplicate could create a second object or turn the
+   * success into a 409.
    */
   private async rawRequest<T>(
     method: "GET" | "POST" | "PUT" | "DELETE",
@@ -3668,17 +3800,44 @@ export class CofferBackendClient {
     body?: unknown,
     retry: RetryOptions = {},
     errorBody = false,
+    idempotent: boolean = method === "GET" || method === "PUT",
   ): Promise<SdkResult<T>> {
+    // Percent-encoding keeps `/`, `?` and `#` inside a segment, but `.` and
+    // `..` stay as they are and fetch resolves them (`/api/pools/../tx-stats`
+    // becomes `/api/tx-stats`, with the Authorization header). An empty
+    // segment moves the request too (`/api/pools/` is the pool list).
+    const badSegment = unsafePathSegment(path);
+    if (badSegment !== undefined) {
+      return err(
+        "invalid_input",
+        `${method} ${path}: a path parameter must not be empty, "." or ".." (got ${JSON.stringify(badSegment)})`,
+      );
+    }
     const url = `${this.endpoint}${path}`;
+    // Serialized once, before the retry loop, so a body JSON refuses (a
+    // bigint, a cycle) is an SdkResult rather than a rejected promise. Not
+    // coerced: a bigint written as a string would change the wire format.
+    let serialized: string | undefined;
+    try {
+      serialized = body === undefined ? undefined : JSON.stringify(body);
+    } catch (e) {
+      return err(
+        "invalid_input",
+        `${method} ${path}: request body is not JSON-serializable (${e instanceof Error ? e.message : String(e)})`,
+        e,
+      );
+    }
     const fetchOpts: RequestInit = {
       method,
       headers: this.headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: serialized,
     };
-    const raw = await safeCall(async () => {
+    const policy: RetryOptions =
+      idempotent || retry.shouldRetry ? retry : { ...retry, shouldRetry: retryRateLimitOnly };
+    const raw = await safeCall(async (signal) => {
       let res: Response;
       try {
-        res = await fetch(url, fetchOpts);
+        res = await fetch(url, { ...fetchOpts, signal });
       } catch (e) {
         // No HTTP answer → transport; refused before sending (invalid URL or
         // header value) → permanent, keeps its own message.
@@ -3715,7 +3874,7 @@ export class CofferBackendClient {
         // "terminated"): the answer never fully arrived.
         throw markTransportError(e, true);
       }
-    }, retry);
+    }, policy);
     if (!raw.ok) return raw;
     return ok(raw.data);
   }
@@ -3781,8 +3940,8 @@ export class CofferBackendClient {
     return ok(res.data?.data);
   }
 
-  private async postDataField<T>(path: string, body: unknown, errorBody = false): Promise<SdkResult<T>> {
-    const res = await this.requestWithRefresh<{ data: T }>("POST", path, body, {}, errorBody);
+  private async postDataField<T>(path: string, body: unknown, errorBody = false, idempotent = false): Promise<SdkResult<T>> {
+    const res = await this.requestWithRefresh<{ data: T }>("POST", path, body, {}, errorBody, idempotent);
     if (!res.ok) return res;
     return ok(res.data?.data);
   }
@@ -3797,6 +3956,107 @@ export class CofferBackendClient {
   private async getEnvelope<T>(path: string): Promise<SdkResult<T>> {
     return this.get<T>(path);
   }
+
+  /**
+   * GET a route that answers `{ success, data }` and return `data`; a body
+   * without that envelope (an older backend, a proxy that already unwrapped
+   * it) is returned as is. Anything but a JSON object in the end is
+   * `backend_invalid_response`, so the declared type is what the caller gets.
+   */
+  private async getUnwrapped<T extends object>(path: string): Promise<SdkResult<T>> {
+    const res = await this.get<unknown>(path);
+    if (!res.ok) return res;
+    let body = res.data;
+    if (body !== null && typeof body === "object" && !Array.isArray(body) && "success" in body && "data" in body) {
+      body = (body as { data: unknown }).data;
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      return err("backend_invalid_response", `GET ${path}: expected a JSON object in the response`);
+    }
+    return ok(body as T);
+  }
+
+  /**
+   * One URL path segment. A string is percent-encoded so `../x?y=z#f` stays
+   * inside its segment instead of changing the route or the query (a whole
+   * segment of "", "." or ".." is refused later, in `rawRequest`); a number
+   * must be a non-negative safe integer, else `undefined` (the caller
+   * answers `invalid_input` without sending anything).
+   */
+  private seg(value: string): string;
+  private seg(value: number): string | undefined;
+  private seg(value: string | number): string | undefined {
+    if (typeof value === "number") {
+      return Number.isSafeInteger(value) && value >= 0 ? String(value) : undefined;
+    }
+    return encodeURIComponent(value);
+  }
+}
+
+/**
+ * The first path segment of `path` (before `?`/`#`) that a URL parser would
+ * resolve or that names another route: "", "." or "..", also written with
+ * `%2e` (the WHATWG URL parser treats `%2e` as a dot). `undefined` when
+ * every segment is safe. Checked on the final path, so it also covers
+ * segments encoded without `seg` and paths given to `get`/`post`/`put`.
+ */
+function unsafePathSegment(path: string): string | undefined {
+  const pathname = path.split(/[?#]/, 1)[0];
+  if (!pathname.startsWith("/")) return undefined;
+  for (const segment of pathname.slice(1).split("/")) {
+    const dots = segment.replace(/%2e/gi, ".");
+    if (dots === "" || dots === "." || dots === "..") return segment;
+  }
+  return undefined;
+}
+
+/** `invalid_input` for a numeric path parameter `seg` refused; nothing is sent. */
+function invalidPathParam(name: string, value: unknown): Promise<SdkResult<never>> {
+  return Promise.resolve(
+    err("invalid_input", `${name} must be a non-negative integer (got ${String(value)})`),
+  );
+}
+
+type PoolSummaryRow = Omit<Partial<PoolSummary>, "tokens"> & {
+  poolAddress?: string;
+  volume24h?: number | null;
+  tokens?: Array<{
+    mint?: string;
+    mintAddress?: string;
+    symbol?: string;
+    ticker?: string;
+    weightBps?: number;
+    weight?: number;
+  }>;
+};
+
+/** Older servers return SDK-shaped summaries; the Nest API uses entity field names and percent weights. */
+function toPoolSummary(row: PoolSummaryRow | undefined): PoolSummary | undefined {
+  if (!row || typeof row !== "object" || typeof row.poolEnabled !== "boolean" || !Array.isArray(row.tokens)) return;
+  const address = row.address ?? row.poolAddress;
+  if (typeof address !== "string") return;
+  const tokens: PoolSummary["tokens"] = [];
+  for (const token of row.tokens) {
+    const mint = token?.mint ?? token?.mintAddress;
+    const weightBps = token?.weightBps ?? (
+      typeof token?.weight === "number" ? Math.round(token.weight * 100) : undefined
+    );
+    if (typeof mint !== "string" || typeof weightBps !== "number" || !Number.isFinite(weightBps)) return;
+    tokens.push({ mint, symbol: token.symbol ?? token.ticker, weightBps });
+  }
+  if (row.address && row.tokens.every(token => token.mint !== undefined && token.weightBps !== undefined)) {
+    return row as PoolSummary;
+  }
+  return {
+    address,
+    poolEnabled: row.poolEnabled,
+    tokens,
+    tvlUsd: row.tvlUsd ?? undefined,
+    volume24hUsd: row.volume24hUsd ?? row.volume24h ?? undefined,
+    feeApr7d: row.feeApr7d,
+    boost: row.boost,
+    boostAprPct: row.boostAprPct,
+  };
 }
 
 /**

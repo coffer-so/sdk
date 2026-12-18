@@ -125,7 +125,9 @@
  * over plain RPC when the block engine is unavailable.
  */
 
-import { randomBytes } from "crypto";
+// @noble/hashes instead of Node "crypto": the package root must bundle for
+// the browser (SDK-MAIN-003).
+import { randomBytes } from "@noble/hashes/utils";
 import {
   type AccountInfo,
   type AccountMeta,
@@ -282,7 +284,7 @@ export function v0AccountCount(msg: MessageV0): number {
  * pre-compute the pool PDA for every plausible timestamp and squat it.
  */
 export function randomPoolId(): BN {
-  return new BN(randomBytes(8), "le");
+  return new BN(Buffer.from(randomBytes(8)), "le");
 }
 
 // ─── Log budget ──────────────────────────────────────────────────────────────

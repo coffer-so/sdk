@@ -15,7 +15,7 @@ import { CofferConfig } from "../../config";
 import { PoolInfo } from "../../types/pool";
 import { requireHookSlice } from "../../utils/hooks";
 import type { PlannedZapExtraAccounts } from "./PlannedZapClient";
-import { deriveAta } from "../../utils/pda";
+import { deriveAta, poolLpTokenProgram } from "../../utils/pda";
 
 /** Anchor discriminator of `deposit_single_token_planned`, pinned against the v6 IDL. */
 export const PLANNED_ZAP_DISCRIMINATOR_HEX = "fc0a53ee02ee4b1a";
@@ -105,7 +105,7 @@ export interface PlannedZapAccounts {
 export function plannedZapAccounts(cfg: CofferConfig, pool: PoolInfo, user: PublicKey, tails: PlannedZapExtraAccounts = {}): PlannedZapAccounts {
   if (Array.isArray(tails)) throw new Error("Ambiguous extraAccounts: pass explicit hookAccounts / token2022Accounts");
   const native = requireHookSlice(cfg, pool, tails.hookAccounts, "deposit_single_token_planned");
-  const lpTokenProgram = pool.lpTokenProgram ?? TOKEN_PROGRAM_ID;
+  const lpTokenProgram = poolLpTokenProgram(pool);
   return {
     pool: pool.address,
     lpMint: pool.lpMint,

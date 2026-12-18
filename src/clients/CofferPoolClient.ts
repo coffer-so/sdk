@@ -16,15 +16,14 @@ import { resolveKnownToken } from "../config/tokens";
 import { describeUnsupportedToken, isTokenTransferable, unsupportedMintExtensions } from "../utils/extensions";
 import { grossOfTransferFee, netOfTransferFee, selectEpochFee, transferFeeOf } from "../math/transferFee";
 import {
-  calcEffectiveLpBurn,
   calcJoinRatioAndLp,
   calcTokensOutGivenLpIn,
   virtualBalanceAfterDeposit,
   virtualBalanceAfterWithdrawal,
 } from "../math/poolMath";
 import { divDown } from "../math/fixedPoint";
-import { navBalances, splitDepositCredit, calculateExitPayout } from "../math/surgeBucket";
-import { applyDepositFee, exitWithdrawFeeBps, lpBurnNetOfWithdrawFee } from "../math/liquidityFee";
+import { navBalances, splitDepositCredit, exitTransferAmounts } from "../math/surgeBucket";
+import { applyDepositFee, lpBurnNetOfWithdrawFee } from "../math/liquidityFee";
 import { pricedLpSupplyOf } from "../math/lpTransferFee";
 import { assertDepositRoundingLoss, checkDepositRounding, DepositRoundingLossError } from "../math/liquidityRounding";
 import { lpPositionValue, lpPriceUsd } from "../math/lpPrice";
@@ -55,6 +54,9 @@ import { PlannedZapClient, PlannedZapQuote } from "./plannedZap/PlannedZapClient
 import { resolveAddLiquidityExtraAccounts, resolveRemoveLiquidityExtraAccounts, resolveSwapExtraAccounts, ResolveExtraAccountsParams } from "./extra-accounts";
 import { UnsupportedTransferProfileError } from "../utils/transferProfile";
 import type { AccountMeta } from "@solana/web3.js";
+
+/** Default `SwapParams.maxStateAgeMs`: how old a synced snapshot may be for `buildSwapTx` to derive `minAmountOut` from it. */
+export const DEFAULT_MAX_STATE_AGE_MS = 30_000;
 
 export interface CofferPoolClientParams {
   config: CofferConfig;
@@ -108,27 +110,42 @@ export class CofferPoolClient {
   /**
    * Fetch and decode the pool account + LP mint + per-token mint decimals.
    * Safe to call repeatedly; subsequent calls replace the cache.
+   *
+   * The pool, LP mint, token mints and Clock come from ONE
+   * `getMultipleAccounts` call, i.e. one bank: a first pool read only learns
+   * the mints, and the pool is decoded again from the batch (SDC-2). Two
+   * separate reads may hit different endpoints / slots and pair reserves
+   * with an LP supply or a clock that never coexisted.
    */
   async sync(): Promise<SdkResult<PoolInfo>> {
     const poolInfo = await this.rpc.getAccountInfo(this.poolAddress);
     if (!poolInfo.ok) return poolInfo;
-    if (poolInfo.data === null) {
-      return err("account_not_found", `Pool ${this.poolAddress.toBase58()} does not exist on-chain`);
-    }
-    if (!poolInfo.data.owner.equals(this.config.programs.cofferPool)) return err("parse_failure", "Pool account has an unexpected owner");
-    let raw;
-    try {
-      raw = decodePoolAccount(poolInfo.data.data);
-    } catch (e) {
-      return err("parse_failure", "Could not decode pool account", e);
-    }
-    const n = raw.tokenCount;
-    const mintAddrs = raw.tokenMints.slice(0, n);
+    const first = this.decodePoolAccountInfo(poolInfo.data);
+    if (!first.ok) return first;
+    let mintAddrs = first.data.tokenMints.slice(0, first.data.tokenCount);
     const [lpMint, _lpBump] = deriveLpMint(this.config.programs.cofferPool, this.poolAddress);
 
-    const mintInfos = await this.rpc.getMultipleAccountsWithInfo([lpMint, ...mintAddrs, SYSVAR_CLOCK_PUBKEY]);
-    if (!mintInfos.ok) return mintInfos;
-    const [lpInfo, ...rest] = mintInfos.data;
+    let raw: RawPoolAccount | undefined;
+    let batch: ({ data: Buffer; owner: PublicKey; lamports: number } | null)[] = [];
+    // The mint set is fixed at pool creation; a mismatch means the first
+    // read raced something exotic (closed + recreated account): retry once.
+    for (let attempt = 0; attempt < 2 && !raw; attempt++) {
+      const infos = await this.rpc.getMultipleAccountsWithInfo([this.poolAddress, lpMint, ...mintAddrs, SYSVAR_CLOCK_PUBKEY]);
+      if (!infos.ok) return infos;
+      const decoded = this.decodePoolAccountInfo(infos.data[0] ?? null);
+      if (!decoded.ok) return decoded;
+      const mints = decoded.data.tokenMints.slice(0, decoded.data.tokenCount);
+      if (mints.length === mintAddrs.length && mints.every((m, i) => m.equals(mintAddrs[i]))) {
+        raw = decoded.data;
+        batch = infos.data.slice(1);
+      } else {
+        mintAddrs = mints;
+      }
+    }
+    if (!raw) return err("unsupported_pool_state", "Pool token mints changed between reads; retry sync()");
+    const n = raw.tokenCount;
+
+    const [lpInfo, ...rest] = batch;
     const tokenMintInfos = rest.slice(0, n);
     const clockInfo = rest[n];
     const lpMintData = lpInfo?.data;
@@ -439,7 +456,7 @@ export class CofferPoolClient {
       return err("invalid_input", "Call `sync()` first to populate window state");
     }
     const pool = poolRes.data;
-    if (tokenIndex < 0 || tokenIndex >= pool.tokens.length) {
+    if (!Number.isInteger(tokenIndex) || tokenIndex < 0 || tokenIndex >= pool.tokens.length) {
       return err("invalid_input", "Invalid tokenIndex");
     }
     const at = now ?? pool.chainTimestamp;
@@ -624,10 +641,12 @@ export class CofferPoolClient {
     const virtuals = pool.tokens.map((t) => BigInt(t.virtualBalance.toString()));
     const actuals = pool.tokens.map((t) => BigInt(t.actualBalance.toString()));
     const decimals = pool.tokenDecimals && pool.tokenDecimals.length === pool.tokenCount ? pool.tokenDecimals : pool.tokens.map((t) => t.decimals);
+    // `BigInt(1.5 | NaN | Infinity)` throws a RangeError: refuse it as input (SDK-MAIN-007).
+    if (typeof multiplier === "number" && (!Number.isSafeInteger(multiplier) || multiplier < 0)) return err("invalid_input", "multiplier must be a u64");
     let min: bigint | null;
     try { min = minRescaleMultiplier(virtuals, actuals, decimals); } catch (e) { return err("math_overflow", "Rescale quote failed", e); }
     const chosen = multiplier === undefined ? min : BN.isBN(multiplier) ? BigInt(multiplier.toString()) : BigInt(multiplier);
-    if (chosen === null) return err("unsupported_pool_state", "No u64 multiplier repairs this pool (a zero virtual balance or an overflowing product)");
+    if (chosen === null) return err("unsupported_pool_state", "No multiplier within 2..=1e12 repairs this pool (a zero virtual balance, an overflowing product, or a repair needing more than 1e12)");
     if (chosen < 0n || chosen > (1n << 64n) - 1n) return err("invalid_input", "multiplier must be a u64");
     try {
       const r = applyRescale(virtuals, actuals, chosen, decimals, pool.tokens.map(t => swapLegOf(t, pool).window));
@@ -808,16 +827,17 @@ export class CofferPoolClient {
       const supply = priced.data;
       const requested = BigInt(lpIn.toString());
       if (requested <= 0n || requested > supply) return err("invalid_input", "InvalidLpAmount");
-      // A burn of the whole priced supply pays no withdraw fee: no LP would remain to own the withheld part.
-      const withdrawFeeBps = exitWithdrawFeeBps(pool.withdrawFeeBps ?? 0, calcEffectiveLpBurn(requested, supply), supply);
-      let payout: ReturnType<typeof calculateExitPayout>;
-      try { payout = calculateExitPayout(actual, surge, requested, supply, withdrawFeeBps); }
+      // A burn of the whole priced supply pays no withdraw fee: no LP would
+      // remain to own the withheld part (`exitTransferAmounts`, shared with the
+      // remove builder and the extra-account tail).
+      let payout: ReturnType<typeof exitTransferAmounts>;
+      try { payout = exitTransferAmounts(actual, surge, requested, supply, pool.withdrawFeeBps ?? 0); }
       catch (e) {
         if (e instanceof Error && /WithdrawFeeConsumesAll/.test(e.message)) return err("amount_too_small", "WithdrawFeeConsumesAll: the withdraw fee withholds every payout");
         if (e instanceof Error && /ExitPaysNothing/.test(e.message)) return err("amount_too_small", "ExitPaysNothing: this LP amount is too small to withdraw one raw unit of any token");
         throw e;
       }
-      const { effective, grossActual, grossSurge, legs } = payout;
+      const { effective, grossActual, grossSurge, legs, withdrawFeeBps } = payout;
       const supported = this.requireSupported(legs.flatMap((l, i) => (l.transferAmount > 0n ? [i] : [])), "remove_liquidity");
       if (!supported.ok) return supported;
       const lpBurnForSidelined = lpBurnNetOfWithdrawFee(effective, withdrawFeeBps);
@@ -885,6 +905,8 @@ export class CofferPoolClient {
     if (params.minAmountOut) {
       minOut = params.minAmountOut;
     } else {
+      const maxAge = params.maxStateAgeMs ?? DEFAULT_MAX_STATE_AGE_MS;
+      if (!Number.isFinite(maxAge) || maxAge < 0) return err("invalid_input", "maxStateAgeMs must be a non-negative number");
       const q = this.quoteSwap(
         params.tokenInIndex,
         params.tokenOutIndex,
@@ -897,6 +919,13 @@ export class CofferPoolClient {
           `Cannot build swap without minAmountOut: ${q.error.humanMessage}`,
           q.error.cause
         );
+      }
+      // A floor derived from an old snapshot is an obsolete floor (weak
+      // minimum → sandwich exposure, or a revert): refuse it (SDC-3). Checked
+      // after the quote so a pool-state refusal keeps its specific code.
+      const age = Date.now() - poolRes.data.syncedAt;
+      if (!(age <= maxAge)) {
+        return err("pool_state_stale", `Pool state is ${Math.round(age / 1000)} s old (limit ${maxAge} ms): call sync() again or pass minAmountOut`);
       }
       minOut = q.data.minAmountOut;
     }
@@ -1041,6 +1070,18 @@ export class CofferPoolClient {
     );
   }
 
+
+  private decodePoolAccountInfo(info: { data: Buffer; owner: PublicKey } | null): SdkResult<RawPoolAccount> {
+    if (info === null) {
+      return err("account_not_found", `Pool ${this.poolAddress.toBase58()} does not exist on-chain`);
+    }
+    if (!info.owner.equals(this.config.programs.cofferPool)) return err("parse_failure", "Pool account has an unexpected owner");
+    try {
+      return ok(decodePoolAccount(info.data));
+    } catch (e) {
+      return err("parse_failure", "Could not decode pool account", e);
+    }
+  }
 
   private requireCache(): SdkResult<PoolInfo> {
     if (!this.cache) {

@@ -1,0 +1,106 @@
+# Publishes @coffer_so/sdk to npm with a provenance attestation when a
+# version tag (vX.Y.Z, equal to package.json "version") is pushed.
+#
+# OWNER-ACTIVATED — does nothing until the owner sets it up:
+#   1. npmjs.com → @coffer_so/sdk → Settings → Trusted Publisher → GitHub
+#      Actions: organization `cubee-ee`, repository `sdk`, workflow
+#      `release.yml`, environment `npm-publish`. (Fallback without trusted
+#      publishing: an automation token as the `NPM_TOKEN` secret of the
+#      `npm-publish` environment.)
+#   2. GitHub → Settings → Environments → `npm-publish`: required reviewers,
+#      deployment tags limited to `v*`.
+#   3. GitHub → Settings → Variables → `NPM_RELEASE_ENABLED` = `true`.
+#   After the first successful publish here: npm package settings →
+#   "Require two-factor authentication and disallow tokens", revoke old
+#   publish tokens, review the maintainer list; tag releases with signed
+#   annotated tags (`git tag -s vX.Y.Z`).
+#
+# Two jobs: `verify` runs lint, build and the tests without an OIDC token;
+# `publish` (needs verify) holds id-token: write and runs only the npm
+# upgrade, an install without dependency scripts, the tsc build and
+# `npm publish --ignore-scripts`, so no install script or test code can mint
+# the token and publish with valid provenance.
+#
+# Third-party actions are pinned by full commit SHA (the tag is in the
+# comment); no dependency cache in either job.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: vars.NPM_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Tag matches package.json version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "tag ${TAG} != package.json version v${version}" >&2
+            exit 1
+          fi
+
+      - run: npm ci --ignore-scripts
+
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run check:browser
+      - run: npm run types:check
+      - run: npm run fixtures:events:check
+      - run: npx jest --testPathIgnorePatterns mainnet-integration
+        env:
+          SKIP_MAINNET_TESTS: "1"
+
+  publish:
+    needs: verify
+    if: vars.NPM_RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write # npm provenance / trusted publishing (OIDC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing (OIDC) needs npm >= 11.5.1; Node 22 ships npm 10.
+      - run: npm install -g npm@11.21.3 --ignore-scripts
+
+      - run: npm ci --ignore-scripts
+
+      # --ignore-scripts on publish skips prepublishOnly, so the clean build
+      # runs here (check:browser already passed in verify on this commit).
+      - name: Build
+        run: |
+          rm -rf dist
+          npm run build
+
+      - name: Publish
+        run: npm publish --provenance --access public --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

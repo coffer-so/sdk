@@ -9,6 +9,7 @@ import {
   COFFER_REWARDS_PROGRAM_ID,
   CofferBackendClient,
   NETWORK_PROGRAMS,
+  DEVNET_V61_REWARDS_PROGRAM_ID,
   REWARD_RECEIPT_RENT_LAMPORTS,
   SPL_MEMO_PROGRAM_ID,
   boostsCampaignId,
@@ -201,7 +202,9 @@ describe("coffer_rewards IDL and config", () => {
   });
 
   test("every network has the program; a config without it falls back", () => {
-    for (const net of ["mainnet", "devnet", "localnet"] as const) expect(NETWORK_PROGRAMS[net].cofferRewards!.equals(COFFER_REWARDS_PROGRAM_ID)).toBe(true);
+    for (const net of ["mainnet", "localnet"] as const) expect(NETWORK_PROGRAMS[net].cofferRewards!.equals(COFFER_REWARDS_PROGRAM_ID)).toBe(true);
+    // SDC-7: the default devnet table is the v6.1 stand with its own rewards program.
+    expect(NETWORK_PROGRAMS.devnet.cofferRewards!.equals(DEVNET_V61_REWARDS_PROGRAM_ID)).toBe(true);
     const cfg = getConfig("mainnet");
     const legacy = { ...cfg, programs: { cofferPool: cfg.programs.cofferPool, singleTokenLiquidity: cfg.programs.singleTokenLiquidity, protocolAdmin: cfg.programs.protocolAdmin } };
     expect(programId(legacy, "cofferRewards").equals(COFFER_REWARDS_PROGRAM_ID)).toBe(true);
@@ -920,7 +923,7 @@ describe("pool admin campaign setup", () => {
   });
 
   test("[ComputeBudget, initialize, set_payout_limit, deposit] for the backend's id and address", () => {
-    const { instructions, campaign: c } = buildPoolAdminCampaignSetup({ params, admin, asset: { native: true }, depositRaw: 5_000_000_000n, payoutLimitRaw: 1_000_000_000n });
+    const { instructions, campaign: c } = buildPoolAdminCampaignSetup({ programId: COFFER_REWARDS_PROGRAM_ID, params, admin, asset: { native: true }, depositRaw: 5_000_000_000n, payoutLimitRaw: 1_000_000_000n });
     expect(c.equals(campaign)).toBe(true);
     const names = instructions.slice(1).map((ix) => ixSchema(idl.instructions.find((i: any) => Buffer.from(i.discriminator).equals(ix.data.subarray(0, 8))).name).name);
     expect(names).toEqual(["initialize_native", "set_payout_limit", "deposit_native"]);
@@ -929,11 +932,11 @@ describe("pool admin campaign setup", () => {
   });
 
   test("refuses a taken address, another admin, another generation and a missing payout limit", () => {
-    expect(() => buildPoolAdminCampaignSetup({ params: { ...params, state: "registered" }, admin, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/registered/);
-    expect(() => buildPoolAdminCampaignSetup({ params, admin: Keypair.generate().publicKey, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/not/);
-    expect(() => buildPoolAdminCampaignSetup({ params: { ...params, generation: 3 }, admin, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/id/);
-    expect(() => buildPoolAdminCampaignSetup({ params, admin, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 0n })).toThrow(/payout limit/);
-    expect(() => buildPoolAdminCampaignSetup({ params, admin, asset: { mint: USDC, tokenProgram: TOKEN_PROGRAM_ID }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/native/);
+    expect(() => buildPoolAdminCampaignSetup({ programId: COFFER_REWARDS_PROGRAM_ID, params: { ...params, state: "registered" }, admin, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/registered/);
+    expect(() => buildPoolAdminCampaignSetup({ programId: COFFER_REWARDS_PROGRAM_ID, params, admin: Keypair.generate().publicKey, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/not/);
+    expect(() => buildPoolAdminCampaignSetup({ programId: COFFER_REWARDS_PROGRAM_ID, params: { ...params, generation: 3 }, admin, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/id/);
+    expect(() => buildPoolAdminCampaignSetup({ programId: COFFER_REWARDS_PROGRAM_ID, params, admin, asset: { native: true }, depositRaw: 0n, payoutLimitRaw: 0n })).toThrow(/payout limit/);
+    expect(() => buildPoolAdminCampaignSetup({ programId: COFFER_REWARDS_PROGRAM_ID, params, admin, asset: { mint: USDC, tokenProgram: TOKEN_PROGRAM_ID }, depositRaw: 0n, payoutLimitRaw: 1n })).toThrow(/native/);
   });
 
   test("CofferBackendClient pool admin routes", async () => {

@@ -1,0 +1,60 @@
+# Checks every pull request and every push to main: types, build, the
+# browser bundle, generated types / event fixtures in sync with the IDLs,
+# and the jest suite. The mainnet integration test is excluded (it needs a
+# live RPC); abi:check and fixtures:rust are excluded too (they need the
+# sibling ../contracts-v6.1 checkout).
+#
+# Third-party actions are pinned by full commit SHA (the tag is in the
+# comment); bump both together.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # No dependency install scripts (bigint-buffer's node-gyp build and the
+      # like): bigint-buffer falls back to pure JS, esbuild runs without its
+      # postinstall. Same install as the release workflow.
+      - run: npm ci --ignore-scripts
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      - name: Browser bundle (no Node-only imports in dist)
+        run: npm run check:browser
+
+      - name: Generated contract types match the IDLs
+        run: npm run types:check
+
+      - name: Event fixtures match the IDLs
+        run: npm run fixtures:events:check
+
+      - name: Tests
+        run: npx jest --testPathIgnorePatterns mainnet-integration
+        env:
+          SKIP_MAINNET_TESTS: "1"

@@ -45,7 +45,6 @@ import {
   MAX_SWAP_FEE_RATE,
   type CofferConfig,
 } from "../config";
-import { NETWORK_PROGRAMS } from "../config/networks";
 import type { PoolHookInfo, PoolInfo } from "../types/pool";
 import type { HookConfigArgs, HookExtrasContext, HookExtrasResolver, HookOp } from "../types/tx-v61";
 
@@ -117,18 +116,24 @@ export function hookConfigArg(cfg: HookConfigArgs | null | undefined): { program
  * `HookAccountsInvalid`). Returns `[]` for a pool without an active hook —
  * `extras` are then refused (they would be read as the Token-2022 tail).
  *
- * `cofferPoolProgramId` derives the hook's caller PDA; pass `cfg.programs.cofferPool`
- * (default: the production / localnet id `8iQt…`).
+ * `cofferPoolProgramId` derives the hook's caller PDA: pass
+ * `cfg.programs.cofferPool`, or use `hookAccountSliceFor(cfg, pool, extras)`.
+ * It is required whenever the hook is active — there is no default: a
+ * silent localnet id derived the wrong HOOK_CALLER on any other
+ * deployment (SDK-MAIN-011). Optional only so no-hook pools can omit it.
  */
 export function hookAccountSlice(
   pool: Pick<PoolInfo, "hook">,
   extras: AccountMeta[] = [],
-  cofferPoolProgramId: PublicKey = NETWORK_PROGRAMS.localnet.cofferPool,
+  cofferPoolProgramId?: PublicKey,
 ): AccountMeta[] {
   const hook = pool.hook;
   if (!hook || !hook.active) {
     if (extras.length) throw new Error("hookAccountSlice: the pool has no active hook; extras would be misread as the Token-2022 tail");
     return [];
+  }
+  if (!cofferPoolProgramId) {
+    throw new Error("hookAccountSlice: the pool has an active hook; pass cfg.programs.cofferPool (or use hookAccountSliceFor(cfg, pool, extras)) to derive its caller PDA");
   }
   const slice: AccountMeta[] = [readonlyMeta(hook.program), readonlyMeta(hookCallerPda(hook.program, cofferPoolProgramId)[0])];
   for (const extra of extras) {
@@ -175,7 +180,7 @@ export function requireHookSlice(
   if (!hookAccounts || hookAccounts.length === 0) {
     throw new Error(
       `${op}: pool ${pool.address.toBase58()} has an active hook (${hook!.program.toBase58()}); pass hookAccounts = ` +
-        `hookAccountSlice(pool, extras) (${hook!.accountsLen} accounts) — the program rejects a missing slice with HookAccountsInvalid`,
+        `hookAccountSliceFor(cfg, pool, extras) (${hook!.accountsLen} accounts) — the program rejects a missing slice with HookAccountsInvalid`,
     );
   }
   if (hookAccounts.length !== hook!.accountsLen) {

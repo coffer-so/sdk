@@ -1,8 +1,9 @@
 {
   "name": "@coffer_so/sdk",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "description": "Coffer DEX SDK — v6.1 Coffer Pool contracts (Token-2022 transfer fees and hooks, planned single-token deposits), coffer_rewards boosts and the Coffer backend API client on Solana",
   "main": "dist/index.js",
@@ -18,7 +19,7 @@
     "env:testnet": "cp .env.testnet .env && echo 'Active env: TESTNET'",
     "env:show": "grep -E '^NETWORK=' .env || echo 'no .env'",
     "build": "tsc --declaration",
-    "prepublishOnly": "rm -rf dist && npm run build",
+    "prepublishOnly": "rm -rf dist && npm run build && npm run check:browser",
     "build:mainnet": "npm run env:mainnet && npm run build",
     "build:testnet": "npm run env:testnet && npm run build",
     "test": "jest",
@@ -28,11 +29,12 @@
     "abi:check": "node scripts/check-contract-abi.cjs --contracts-dir ../contracts-v6.1 --idl-dir target/idl --ignore-address",
     "fixtures:events": "node scripts/generate-event-fixtures.cjs",
     "fixtures:events:check": "node scripts/generate-event-fixtures.cjs --check",
-    "fixtures:rust": "python3 tests/math/generate-rust-reference.py ../contracts-v6.1"
+    "fixtures:rust": "python3 tests/math/generate-rust-reference.py ../contracts-v6.1",
+    "check:browser": "esbuild dist/index.js --bundle --platform=browser --log-level=warning --outfile=/dev/null"
   },
   "repository": {
     "type": "git",
-    "url": ""
+    "url": "git+https://github.com/cubee-ee/sdk.git"
   },
   "keywords": [
     "solana",
@@ -44,6 +46,9 @@
     "v6"
   ],
   "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
   "peerDependencies": {
     "@solana/web3.js": "^1.95.0"
   },
@@ -59,9 +64,13 @@
     "@types/bn.js": "^5.1.5",
     "@types/jest": "^29.5.12",
     "@types/node": "^20.10.4",
+    "esbuild": "^0.28.2",
     "jest": "^29.7.0",
     "ts-jest": "^29.2.4",
     "ts-node": "^10.9.1",
     "typescript": "^5.3.3"
+  },
+  "overrides": {
+    "toml": "^5.0.1"
   }
 }

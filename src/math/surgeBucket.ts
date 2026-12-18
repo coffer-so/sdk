@@ -23,7 +23,7 @@
  */
 import { MathError, ONE, assertU64, assertU128, mulDivDown } from "./fixedPoint";
 import { calcEffectiveLpBurn, calcTokensOutGivenLpIn, calcDepositCredit } from "./poolMath";
-import { applyWithdrawFee } from "./liquidityFee";
+import { applyWithdrawFee, exitWithdrawFeeBps } from "./liquidityFee";
 
 /** `actual_balance + surge_fees_owed` for one slot (`MathOverflow` on a corrupted pair). */
 export function nav(actual: bigint, surge: bigint): bigint {
@@ -119,4 +119,17 @@ export function calculateExitPayout(actual: bigint[], surge: bigint[], requested
   const poolHoldsAssets = actual.some((a, i) => a > 0n || surge[i] > 0n);
   if (poolHoldsAssets && legs.every(l => l.transferAmount === 0n)) throw new MathError("ExitPaysNothing");
   return { effective, grossActual, grossSurge, legs };
+}
+
+/**
+ * `remove_liquidity`'s exit at the PRICED LP supply (`pricedLpSupplyOf`):
+ * {@link calculateExitPayout} with the whole-supply withdraw-fee exemption
+ * (`exitWithdrawFeeBps`). The single formula behind `quoteRemove`, the
+ * remove builder's ATA preflight and the remove extra-account tail, so the
+ * three can never drift apart (SDK-MAIN-002). Throws the same `MathError`s.
+ */
+export function exitTransferAmounts(actual: bigint[], surge: bigint[], requested: bigint, pricedSupply: bigint, withdrawFeeBps: number) {
+  const feeBps = exitWithdrawFeeBps(withdrawFeeBps, calcEffectiveLpBurn(requested, pricedSupply), pricedSupply);
+  const payout = calculateExitPayout(actual, surge, requested, pricedSupply, feeBps);
+  return { ...payout, withdrawFeeBps: feeBps, transferAmounts: payout.legs.map((l) => l.transferAmount) };
 }

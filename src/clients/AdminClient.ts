@@ -12,6 +12,7 @@ import {
 import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import BN from "bn.js";
 import { CofferConfig } from "../config";
+import { isValidRescaleMultiplier } from "../math/concentrationFactor";
 import { PROTOCOL_ADMIN_IDL } from "../idl";
 import { buildContractInstruction } from "./contract-instructions";
 import { deriveAltAddress } from "./tx-builders";
@@ -842,10 +843,10 @@ function assertTailMeta(meta: AccountMeta): AccountMeta {
   return { pubkey: meta.pubkey, isSigner: false, isWritable: meta.isWritable };
 }
 
-/** `rescale_virtual_balances` multiplier as the coder's `u64` (`InvalidVirtualRescale` below 2 mirrors the program). */
+/** `rescale_virtual_balances` multiplier as the coder's `u64` (`InvalidVirtualRescale` outside `2..=1e12` mirrors the program). */
 export function rescaleMultiplierArg(multiplier: BN | bigint | number): BN {
   const m = BN.isBN(multiplier) ? multiplier : new BN(multiplier.toString());
   if (m.isNeg() || m.bitLength() > 64) throw new Error("rescale_virtual_balances: multiplier must be an unsigned 64-bit integer");
-  if (m.ltn(2)) throw new Error("rescale_virtual_balances: multiplier must be ≥ 2 (InvalidVirtualRescale)");
+  if (!isValidRescaleMultiplier(BigInt(m.toString()))) throw new Error("rescale_virtual_balances: multiplier must be within 2..=1e12 (InvalidVirtualRescale)");
   return m;
 }

@@ -248,8 +248,10 @@ describe("source tree guard", () => {
 
   // Allow-list for src/examples/scripts: on-chain seed byte strings, the backend
   // DTO field (backend renamed under T4) and the one comment that documents the
-  // re-cut `initialize_cubic_pool` discriminator for 0.1.x users.
-  const ALLOWED_LINE = /Buffer\.from\("cubic_pool"\)|Buffer\.from\("bpt_mint"\)|bptMint: string \| null;|bptDelta: number;|`initialize_cubic_pool` \(d79474cf79686f83\)/;
+  // re-cut `initialize_cubic_pool` discriminator for 0.1.x users, and the
+  // GitHub repository URL in package.json (the org is still named cubee-ee;
+  // npm provenance requires the real URL).
+  const ALLOWED_LINE = /Buffer\.from\("cubic_pool"\)|Buffer\.from\("bpt_mint"\)|bptMint: string \| null;|bptDelta: number;|`initialize_cubic_pool` \(d79474cf79686f83\)|"url": "git\+https:\/\/github\.com\/cubee-ee\/sdk\.git"/;
 
   test("no file name under src/ tests/ examples/ contains bpt/cubic/cube", () => {
     expect(files.map((f) => relative(ROOT, f)).filter((f) => OLD.test(f.split("/").pop()!))).toEqual([]);

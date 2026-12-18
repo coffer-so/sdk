@@ -49,6 +49,8 @@ function mockPool(tokenCount = 2): PoolInfo {
     tokens,
     unsupportedTokenIndices: [],
     lpMint: pk(),
+    // Manual snapshot: the LP mint owner must be explicit (SDC-7).
+    lpTokenProgram: TOKEN_PROGRAM_ID,
     lpTotalSupply: new BN(1_000_000_000),
     swapFeeRate: 0,
     protocolFeeRate: 0,
@@ -103,7 +105,9 @@ describe("tx-builders v6 remaining-account tail", () => {
     const pool = mockPool(2);
     const user = pk();
     const extra = [{ pubkey: pk(), isSigner: false, isWritable: true }, { pubkey: pk(), isSigner: false, isWritable: false }];
-    const swap = buildSwapTx(cfg, pool, { user, tokenInIndex: 0, tokenOutIndex: 1, amountIn: new BN(1000), minAmountOut: new BN(1), extraAccounts: extra }).instructions[1];
+    // The swap is the LAST instruction: buildSwapTx prepends the output-ATA create (SDK-MAIN-001).
+    const swapTx = buildSwapTx(cfg, pool, { user, tokenInIndex: 0, tokenOutIndex: 1, amountIn: new BN(1000), minAmountOut: new BN(1), extraAccounts: extra });
+    const swap = swapTx.instructions[swapTx.instructions.length - 1];
     expect(swap.keys).toHaveLength(10 + 2);
     expect(swap.keys.slice(10).map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable])).toEqual(extra.map((k) => [k.pubkey.toBase58(), false, k.isWritable]));
     const add = buildAddLiquidityTx(cfg, pool, { user, tokenAmounts: [new BN(1000), new BN(1000)], minimumLpAmount: new BN(1), extraAccounts: extra }).instructions[2];
@@ -113,7 +117,8 @@ describe("tx-builders v6 remaining-account tail", () => {
     expect(remove.keys).toHaveLength(5 + 4 * 2 + 2);
     expect(remove.keys.slice(-2).map((k) => k.pubkey.toBase58())).toEqual(extra.map((k) => k.pubkey.toBase58()));
     // Without a tail the layout is unchanged.
-    expect(buildSwapTx(cfg, pool, { user, tokenInIndex: 0, tokenOutIndex: 1, amountIn: new BN(1000), minAmountOut: new BN(1) }).instructions[1].keys).toHaveLength(10);
+    const plainSwap = buildSwapTx(cfg, pool, { user, tokenInIndex: 0, tokenOutIndex: 1, amountIn: new BN(1000), minAmountOut: new BN(1) }).instructions;
+    expect(plainSwap[plainSwap.length - 1].keys).toHaveLength(10);
   });
 
   test("add_liquidity refuses a ceiling fully consumed by its transfer fee", () => {
@@ -130,13 +135,14 @@ describe("tx-builders discriminators", () => {
     const pool = mockPool(2);
     const user = pk();
 
-    const swap = buildSwapTx(cfg, pool, {
+    const swapTx = buildSwapTx(cfg, pool, {
       user,
       tokenInIndex: 0,
       tokenOutIndex: 1,
       amountIn: new BN(1000),
       minAmountOut: new BN(1),
-    }).instructions[1];
+    });
+    const swap = swapTx.instructions[swapTx.instructions.length - 1];
 
     const addTx = buildAddLiquidityTx(cfg, pool, {
       user,

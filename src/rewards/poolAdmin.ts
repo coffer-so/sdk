@@ -1,6 +1,7 @@
 import { ComputeBudgetProgram, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import type { PoolAdminCampaignParams } from "../clients/CofferBackendClient";
+import { U64_MAX } from "../math/fixedPoint";
 import { boostsCampaignId, deriveRewardCampaignPda } from "./pda";
 import { RewardCampaignAsset, buildRewardDepositIx, buildRewardInitializeIx, buildRewardSetPayoutLimitIx } from "./instructions";
 
@@ -26,15 +27,26 @@ export interface PoolAdminCampaignSetupParams {
   admin: PublicKey;
   /** SOL, or the reward mint with its token program (Token-2022 for a fee or metadata mint). */
   asset: RewardCampaignAsset;
-  /** What to deposit now (raw, gross: a Token-2022 fee is taken from it): what is owed plus every budget you will run. 0n = none. */
+  /** What to deposit now (raw, gross: a Token-2022 fee is taken from it): what is owed plus every budget you will run. A u64; 0n = none. */
   depositRaw: bigint;
-  /** The payout limit and its window (≤ params.payoutWindowSec): see `suggestedPayoutLimit`. */
+  /** The payout limit (a u64 above 0) and its window (≤ params.payoutWindowSec): see `suggestedPayoutLimit`. */
   payoutLimitRaw: bigint;
   payoutWindowSec?: bigint;
   /** Up to 200 bytes of UTF-8. */
   metadata?: string;
-  /** The rewards program; default the one in `params.programId`. */
-  programId?: PublicKey;
+  /**
+   * The rewards program you expect, from YOUR config:
+   * `programId(cfg, "cofferRewards")`. Required: the backend's
+   * `params.programId` must equal it (and the campaign PDA is derived from
+   * it), so a spoofed or compromised backend answer cannot pick the program
+   * the admin signs for.
+   */
+  programId: PublicKey;
+  /**
+   * Optional pin of the backend's payout signer (it authorises payouts up to
+   * the payout limit). When given, `params.backendSigner` must equal it.
+   */
+  expectedBackendSigner?: PublicKey;
   /** setComputeUnitLimit; default 200 000, null = none. */
   computeUnitLimit?: number | null;
 }
@@ -44,14 +56,26 @@ export interface PoolAdminCampaignSetupParams {
  * ours, id of the backend's generation) + set_payout_limit (the backend
  * requires one) + the first deposit. The pool admin signs; afterwards
  * register it with `registerPoolAdminCampaign`. Throws when the params do not
- * describe a free address of this admin, or the token program is not a token
- * program.
+ * describe a free address of this admin, name another rewards program than
+ * `programId` (or another backend signer than `expectedBackendSigner`), the
+ * amounts are not u64, or the token program is not a token program.
  */
 export function buildPoolAdminCampaignSetup(p: PoolAdminCampaignSetupParams): { instructions: TransactionInstruction[]; campaign: PublicKey; id: Buffer } {
   const { params } = p;
   if (params.state !== "free") throw new Error(`the campaign address is ${params.state}: ${params.state === "registered" ? "use it" : "register it"} instead of creating one`);
   if (params.admin !== p.admin.toBase58()) throw new Error(`the params are for ${params.admin}, not ${p.admin.toBase58()}`);
-  const programId = p.programId ?? new PublicKey(params.programId);
+  // Pin the program BEFORE deriving anything from it: the PDA check below is
+  // circular when program and address both come from the backend (SDC-1).
+  if (!(p.programId instanceof PublicKey)) throw new Error("programId is required: pass programId(cfg, \"cofferRewards\")");
+  const programId = p.programId;
+  if (params.programId !== programId.toBase58()) {
+    throw new Error(`the backend's rewards program ${params.programId} is not the expected ${programId.toBase58()}`);
+  }
+  if (p.expectedBackendSigner && params.backendSigner !== p.expectedBackendSigner.toBase58()) {
+    throw new Error(`the backend signer ${params.backendSigner} is not the expected ${p.expectedBackendSigner.toBase58()}`);
+  }
+  // A negative deposit used to be skipped silently, like 0n (SDK-MAIN-010).
+  if (typeof p.depositRaw !== "bigint" || p.depositRaw < 0n || p.depositRaw > U64_MAX) throw new Error("depositRaw must be a u64 (0n = no deposit)");
   const asset = p.asset.native === true ? "native" : p.asset.mint.toBase58();
   if (asset !== params.mint) throw new Error(`the params are for ${params.mint}, not ${asset}`);
   if (p.asset.native !== true && !p.asset.tokenProgram.equals(TOKEN_PROGRAM_ID) && !p.asset.tokenProgram.equals(TOKEN_2022_PROGRAM_ID)) {
@@ -62,6 +86,7 @@ export function buildPoolAdminCampaignSetup(p: PoolAdminCampaignSetupParams): { 
   const [campaign] = deriveRewardCampaignPda(p.admin, id, programId);
   if (campaign.toBase58() !== params.address) throw new Error(`the campaign PDA ${campaign.toBase58()} is not the backend's ${params.address} (program id?)`);
   const window = p.payoutWindowSec ?? BigInt(params.payoutWindowSec);
+  if (typeof p.payoutLimitRaw !== "bigint" || p.payoutLimitRaw > U64_MAX) throw new Error("payoutLimitRaw must be a u64");
   if (p.payoutLimitRaw <= 0n || window <= 0n || window > BigInt(params.payoutWindowSec)) {
     throw new Error(`a payout limit above 0 per a window of at most ${params.payoutWindowSec} s is required`);
   }

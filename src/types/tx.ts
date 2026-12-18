@@ -16,6 +16,20 @@ export interface SwapParams {
    * mints have no armed hook and no memo-requiring destinations.
    */
   extraAccounts?: AccountMeta[];
+  /**
+   * `buildSwapTx` only. `true` (default): prepend an idempotent
+   * create-ATA for the user's output token account (payer = user), so a
+   * first swap into a mint the user never held does not fail on chain.
+   * `false`: the caller creates that account itself.
+   */
+  createOutputAta?: boolean;
+  /**
+   * `CofferPoolClient.buildSwapTx` only. Maximum age of the synced pool state
+   * (ms since `sync()`) the minimum output may be derived from when
+   * `minAmountOut` is omitted. Default 30 000. Older state → `pool_state_stale`
+   * error: call `sync()` again or pass an explicit `minAmountOut`.
+   */
+  maxStateAgeMs?: number;
 }
 
 /**

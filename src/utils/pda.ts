@@ -1,6 +1,6 @@
 import { PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import { ASSOCIATED_TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   LP_MINT_SEED,
   POOL_SEED,
@@ -55,4 +55,19 @@ export function deriveAta(
     ASSOCIATED_TOKEN_PROGRAM_ID
   );
   return ata;
+}
+
+/**
+ * The token program of a pool snapshot's LP mint, for deriving LP ATAs.
+ * `sync()` always sets `lpTokenProgram` (the mint's owner). A hand-built
+ * snapshot must set it too: new v6.1 pools use Token-2022 while pools
+ * upgraded in place keep classic SPL, so it cannot be guessed, and a silent
+ * classic-SPL default derives the wrong user LP account (SDC-7). The one
+ * explicit legacy case is `layoutVersion === 0` (a pre-v6.1 layout, whose LP
+ * mint is always classic SPL); a snapshot that states neither is refused.
+ */
+export function poolLpTokenProgram(pool: { lpTokenProgram?: PublicKey; layoutVersion?: number }): PublicKey {
+  if (pool.lpTokenProgram) return pool.lpTokenProgram;
+  if (pool.layoutVersion === 0) return TOKEN_PROGRAM_ID;
+  throw new Error("PoolInfo.lpTokenProgram is required (sync() sets it; a manual snapshot must pass the LP mint's owner, or layoutVersion: 0 for a pre-v6.1 pool)");
 }

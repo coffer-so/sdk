@@ -20,7 +20,7 @@ import { virtualBalanceAfterWithdrawal } from "../src/math/poolMath";
 import { MathError } from "../src/math/fixedPoint";
 import { quoteZap, replay, swapInPool, validateQuotePool, QuotePool } from "../src/math/planner";
 import { SwapLeg } from "../src/math/swapSim";
-import { MAX_TOKEN_DECIMALS, MIN_VIRTUAL_BALANCE_ABS, MIN_VIRTUAL_RESCALE_MULTIPLIER } from "../src/config";
+import { MAX_TOKEN_DECIMALS, MAX_VIRTUAL_RESCALE_MULTIPLIER, MIN_VIRTUAL_BALANCE_ABS, MIN_VIRTUAL_RESCALE_MULTIPLIER } from "../src/config";
 import { IDLS } from "../src/idl";
 import {
   buildFundSidelinedTokenIx, buildInitializePoolIx, buildRescaleVirtualBalancesIx, buildSeedLiquidityIx, buildSetHookDisabledIx, buildSwapIx, buildAddLiquidityIx,
@@ -268,8 +268,11 @@ describe("refusals", () => {
   });
   test("[N04] rescale rejections: m < 2, overflow, floor, concentrationFactor, zero virtual — nothing is returned", () => {
     for (const v of vectors.rescale.filter((x) => !x.ok)) {
-      expect(() => applyRescale(v.virtual.map(big), v.actual.map(big), big(v.multiplier), v.decimals)).toThrow(new RegExp(v.error!));
+      // SDC-6: above the program's 1e12 cap the multiplier itself is refused first.
+      const error = big(v.multiplier) > MAX_VIRTUAL_RESCALE_MULTIPLIER ? "InvalidVirtualRescale" : v.error!;
+      expect(() => applyRescale(v.virtual.map(big), v.actual.map(big), big(v.multiplier), v.decimals)).toThrow(new RegExp(error));
     }
+    expect(() => applyRescale([1n << 60n, 5n], [1n, 1n], MAX_VIRTUAL_RESCALE_MULTIPLIER)).toThrow(/MathOverflow/);
     expect(minRescaleMultiplier([0n, 5n], [0n, 1n])).toBeNull();
     expect(minRescaleMultiplier([1n << 63n, 5n], [1n, 1n])).toBeNull();
     expect(() => applyRescale([1n], [1n, 2n], 2n)).toThrow(/InvalidArrayLength/);
@@ -345,7 +348,7 @@ describe("refusals", () => {
     expect(fail(c.quoteRescaleVirtualBalances(0)).code).toBe("invalid_input");
     const floor = fail(c.quoteRescaleVirtualBalances(2));
     expect(floor.code).toBe("concentration_factor_invariant"); expect(floor.humanMessage).toMatch(/VirtualBalanceBelowFloor.*smallest repairing multiplier: 1000000000/);
-    expect(fail(c.quoteRescaleVirtualBalances(new BN("18446744073709551615"))).code).toBe("math_overflow");
+    expect(fail(c.quoteRescaleVirtualBalances(new BN("18446744073709551615"))).code).toBe("invalid_input"); // SDC-6: above the 1e12 cap
     expect(fail(c.quoteRescaleVirtualBalances(new BN("18446744073709551616"))).code).toBe("invalid_input");
     expect(fail(clientFor(mockPool({ balances: [[1n, 5n], [1n, 0n]], decimals: [0, 0] })).quoteRescaleVirtualBalances()).code).toBe("unsupported_pool_state");
     const lev = fail(clientFor(mockPool({ balances: [[5_000n, 1n], [1n, 2_000n]], decimals: [0, 0] })).quoteRescaleVirtualBalances(1_000));

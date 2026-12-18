@@ -22,6 +22,7 @@ import { TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import BN from "bn.js";
 import { CofferConfig, MAX_LP_TRANSFER_FEE_PROTOCOL_SHARE_BPS, MAX_UNFREEZE_POOLS } from "../config";
 import { validateLpTransferFeeBps } from "../math/lpTransferFee";
+import { isValidRescaleMultiplier } from "../math/concentrationFactor";
 import { deriveLpMint } from "../utils/pda";
 import {
   POOL_ACTION_KIND,
@@ -187,11 +188,13 @@ export const ProtocolActions = {
   programOp: (op: number, program: PublicKey, target: PublicKey): ProtocolAction => ({ ProgramOp: { op, program, target } }),
   /** rc2 (kind 14): protocol-only restoration of the retained range manager. */
   poolEnableRangeManager: (pool: PublicKey): ProtocolAction => ({ PoolEnableRangeManager: { pool } }),
-  /** T22 (kind 13): multiply every `virtual_balance` of `pool` by `multiplier ≥ 2` (price-neutral repair; allowed on a frozen pool). */
+  /** T22 (kind 13): multiply every `virtual_balance` of `pool` by `multiplier` in `2..=1e12` (price-neutral repair; allowed on a frozen pool). */
   poolRescaleVirtualBalances: (pool: PublicKey, multiplier: BN | bigint | number): ProtocolAction => {
     const m = BN.isBN(multiplier) ? multiplier : new BN(multiplier.toString());
     if (m.isNeg() || m.bitLength() > 64) throw new Error("PoolRescaleVirtualBalances: multiplier must be an unsigned 64-bit integer");
-    if (m.ltn(2)) throw new Error("PoolRescaleVirtualBalances: multiplier must be ≥ 2 (InvalidVirtualRescale)");
+    // The program checks 2..=1e12 only at execution: refuse at queue time so
+    // a repair does not fail after the governance delay (SDC-6).
+    if (!isValidRescaleMultiplier(BigInt(m.toString()))) throw new Error("PoolRescaleVirtualBalances: multiplier must be within 2..=1e12 (InvalidVirtualRescale)");
     return { PoolRescaleVirtualBalances: { pool, multiplier: m } };
   },
   /**
