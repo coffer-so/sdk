@@ -3,6 +3,52 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## 2.2.3 — a lighter Jupiter route when a zap runs too many instructions
+
+- `quoteZapIn` on route `pool`: when the zap is over the 64 instructions only because Jupiter picked Scorch or
+  Meteora DLMM, the quote asks once more without these venues, at the lowest account limit. Every check and minimum
+  stays; `minimumAccepted` applies to the new route too. At most three requests per anchor, two as before when no
+  route could fit.
+- Zaps in on route `pool`, and with three Jupiter swaps, ask for routes without a Dynamic Swap step: the venue it
+  picks on chain can run more instructions than the simulation. A reply that has one anyway is `build_rejected`.
+- New, optional: `dynamicSwap` and `excludeDexes` in `JupiterBuildRequest`, `excludeDexes` in `planJupiterZapIn`.
+  `jupiterBuildQuery` passes them on under Jupiter's names, so a proxy must let them through.
+
+## 2.2.2 — Jupiter zaps count every instruction
+
+- `compileJupiterZap` counts the compute budget instructions, the event of each Jupiter swap and what the venues
+  Scorch and Meteora DLMM run on top, and compares with the limit of the runtime, 64. Before, a zap could pass the
+  check with 65 and fail in the simulation with `MaxInstructionTraceLengthExceeded`.
+- The quote prefers a shorter Jupiter route when the one it has leaves fewer than `ZAP_WALLET_RESERVE_STEPS` (2)
+  instructions for the checks of a wallet and the shorter one guarantees at most 0.5 % less. A zap that only fits
+  without this room is still returned.
+- New: `steps` in the result of `compileJupiterZap`, `jupiterSwapSteps`, `MAX_TRANSACTION_STEPS`.
+
+## 2.2.1 — transfer fee of a Jupiter swap counted once
+
+- Jupiter zaps subtracted the Token-2022 transfer fee of a bought token from `leg.minOut` and `leg.quotedOut`,
+  which are already net of it. Zaps in deposited less than the swaps guarantee and zaps out showed `minimumOut`
+  and `estimatedOut` too low, each by one fee. Tokens without a transfer fee are not affected.
+- The transfer fee of the deposit into the pool and of the withdrawal still count. For the older V1 swap
+  instructions the fee is subtracted as before.
+
+## 2.2.0 — Jupiter zaps
+
+Additive; everything of 2.1.1 works unchanged. Guide: [docs/JUPITER_ZAP.md](docs/JUPITER_ZAP.md).
+
+- `JupiterZapClient`: `quoteZapIn` (any token to LP) and `quoteZapOut` (LP to any token) as one
+  transaction with one signature. Jupiter trades the pool's tokens; the pool takes over what Jupiter does not
+  trade or what does not fit. The app supplies `fetchBuild`, the SDK makes no request to Jupiter itself.
+- Each step spends only what the step before it guarantees on chain, so earlier balances of the wallet are never
+  used. The surplus is reported as `leftovers`.
+- `validateJupiterBuild`: strict check of a Jupiter `/swap/v2/build` reply against its request.
+- `compileJupiterZap`: one unsigned v0 transaction. Refuses more than 1232 bytes with a wallet reserve of 128,
+  more than 64 accounts, more inner instructions than the runtime runs, and any second signer.
+- Building blocks: `planJupiterZapIn`, `planJupiterZapOut`, `quoteExit` (exit payout and the pool after it),
+  `loadZapWallet`, `composeJupiterZapIn`, `composeJupiterZapOut`, `selectLookupTables`, `buildTokenBalanceGuardIx`,
+  `zapComputeUnitLimit`, `zapInImbalance`, `zapForbiddenAccounts`, `jupiterBuildQuery`.
+- `CofferPoolClient.fromSnapshot(config, pool)`: quotes and builders over a pool state you already have.
+
 ## 2.1.1 — backend pool summaries
 
 - `listPools()` follows pool-list pagination. Both `listPools()` and `getPool()`
