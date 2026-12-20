@@ -15,6 +15,35 @@ export interface NetworkPrograms {
   cofferRewards?: PublicKey;
 }
 
+/** coffer_rewards on the v6.1 devnet stand (`DEVNET_V61_PROGRAMS`). */
+export const DEVNET_V61_REWARDS_PROGRAM_ID = new PublicKey("AWX5kWCVJ6UxBtQceNM6G39sq1n8DjJPSpHbtS345pP7");
+
+/**
+ * Devnet stand that runs the v6.1 release candidate (rc9, fresh deployment of 2026-11-24;
+ * the earlier upgraded-in-place factory was closed). The default
+ * `getConfig("devnet")` table since SDC-7.
+ */
+export const DEVNET_V61_PROGRAMS: NetworkPrograms = {
+  cofferPool: new PublicKey("6dBwFi4fJX2uuQQPvsnjSMF1WRZz2hL1iBGJ2AKfUSem"),
+  singleTokenLiquidity: new PublicKey("3z28EafwCzVHGFRXDXDbfhQ3wHA6hMJguHXxaDsmct59"),
+  protocolAdmin: new PublicKey("HXNSDFfFhY9mJp8NATAuWSLfp2eFDtRddnPgGoesm8i7"),
+  cofferRewards: DEVNET_V61_REWARDS_PROGRAM_ID,
+};
+
+/**
+ * The retired v6 devnet stand (contracts v6 `7d753b3` with devnet
+ * `declare_id`s, deployed 2026-10-10; the default devnet table before SDC-7).
+ * Treasury PDA HLpyYUeWmz7VfNgJG5ZMj4vnpqiJXYUSY9SNwy3u1NVW, CofferPoolConfig
+ * 5GTgLMeodBEovfDnwYjpt8ndw8hUcifQJVMVnGRwWEYp. Select explicitly:
+ * getConfig("devnet", { programs: DEVNET_V6_LEGACY_PROGRAMS }).
+ */
+export const DEVNET_V6_LEGACY_PROGRAMS: NetworkPrograms = {
+  cofferPool: new PublicKey("Anqy91qJz4Z9faHD6b5bDGYoe1cqYLytPLh4w2Z4UkD1"),
+  singleTokenLiquidity: new PublicKey("4Rk88MtVT6CjB5e2EPbzQ4Qs6zKtSFgVZYE79SVenVko"),
+  protocolAdmin: new PublicKey("FPwMrsxYpgJsZRCTKJadP97AsNX1WwFBZwBbzTDcYmjU"),
+  cofferRewards: COFFER_REWARDS_PROGRAM_ID,
+};
+
 export const NETWORK_PROGRAMS: Record<Network, NetworkPrograms> = {
   // v6 programs are SEPARATE deployments next to v5 (`@coffer_so/sdk` 1.x
   // keeps the v5 table). Pool accounts are owned by their generation's
@@ -33,22 +62,9 @@ export const NETWORK_PROGRAMS: Record<Network, NetworkPrograms> = {
     // Same id on every cluster (declare_id! in programs/coffer-rewards).
     cofferRewards: COFFER_REWARDS_PROGRAM_ID,
   },
-  devnet: {
-    // v6 built from `contracts` v6 `7d753b3` with devnet `declare_id`s and a
-    // devnet `PROTOCOL_ADMIN_PROGRAM_ID`, deployed 2026-10-10. Treasury PDA
-    // HLpyYUeWmz7VfNgJG5ZMj4vnpqiJXYUSY9SNwy3u1NVW, CofferPoolConfig
-    // 5GTgLMeodBEovfDnwYjpt8ndw8hUcifQJVMVnGRwWEYp. The v5 devnet copy
-    // (E6YA… / 6bFD…) is a different program; use `@coffer_so/sdk` for it.
-    cofferPool: new PublicKey("Anqy91qJz4Z9faHD6b5bDGYoe1cqYLytPLh4w2Z4UkD1"),
-    singleTokenLiquidity: new PublicKey(
-      "4Rk88MtVT6CjB5e2EPbzQ4Qs6zKtSFgVZYE79SVenVko",
-    ),
-    protocolAdmin: new PublicKey(
-      "FPwMrsxYpgJsZRCTKJadP97AsNX1WwFBZwBbzTDcYmjU",
-    ),
-    // Same id on every cluster (declare_id! in programs/coffer-rewards).
-    cofferRewards: COFFER_REWARDS_PROGRAM_ID,
-  },
+  // SDC-7: the default devnet table is the v6.1 rc9 stand (the old v6 stand
+  // Anqy… is retired; still selectable as DEVNET_V6_LEGACY_PROGRAMS).
+  devnet: DEVNET_V61_PROGRAMS,
   localnet: {
     // `anchor build` of contracts/v6 keeps the historical declare_ids.
     cofferPool: new PublicKey("8iQtGj9mcUfFUGaiCpPy89swC3s8YTC8FhVZWfgeZhwu"),
@@ -87,21 +103,6 @@ export const DEVNET_V61_CANDIDATE_PROGRAMS: NetworkPrograms = {
   cofferPool: new PublicKey("CVKxMeQbkZKvqSh73BMPKY5Ezq9YRJyczHeZLZLBZ3zV"),
   singleTokenLiquidity: new PublicKey("7BpdUH1tzTSXLuQNo6YpjJ8Eagw8AkrS6cnkxiJdCFS2"),
   protocolAdmin: new PublicKey("HJEiC8TghRX3k1oXkhwhsBBmeP8yyc9XBAhvL6BqP9hU"),
-};
-
-/**
- * Devnet stand that runs the v6.1 release candidate (rc9, fresh deployment of 2026-11-24;
- * the earlier upgraded-in-place factory was closed). Select explicitly:
- * getConfig("devnet", { programs: DEVNET_V61_PROGRAMS }).
- */
-/** coffer_rewards on the same devnet stand. */
-export const DEVNET_V61_REWARDS_PROGRAM_ID = new PublicKey("AWX5kWCVJ6UxBtQceNM6G39sq1n8DjJPSpHbtS345pP7");
-
-export const DEVNET_V61_PROGRAMS: NetworkPrograms = {
-  cofferPool: new PublicKey("6dBwFi4fJX2uuQQPvsnjSMF1WRZz2hL1iBGJ2AKfUSem"),
-  singleTokenLiquidity: new PublicKey("3z28EafwCzVHGFRXDXDbfhQ3wHA6hMJguHXxaDsmct59"),
-  protocolAdmin: new PublicKey("HXNSDFfFhY9mJp8NATAuWSLfp2eFDtRddnPgGoesm8i7"),
-  cofferRewards: DEVNET_V61_REWARDS_PROGRAM_ID,
 };
 
 /** @deprecated the old name; same value as `DEVNET_V61_PROGRAMS`. */

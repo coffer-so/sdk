@@ -110,7 +110,8 @@ describe("rc2 wire flags and closed-mint reads", () => {
     const clock = Buffer.alloc(40); clock.writeBigInt64LE(1_700_000_000n, 32);
     const account = (owner: PublicKey, value: Buffer) => ({ owner, data: value, executable: false, lamports: 1, rentEpoch: 0 });
     jest.spyOn(rpc, "getAccountInfo").mockResolvedValue({ ok: true, data: account(cfg.programs.cofferPool, data) });
-    jest.spyOn(rpc, "getMultipleAccountsWithInfo").mockResolvedValue({ ok: true, data: [account(TOKEN_PROGRAM_ID, mint), account(TOKEN_PROGRAM_ID, mint), kind === "absent" ? null : account(SystemProgram.programId, Buffer.alloc(0)), account(SystemProgram.programId, clock)] });
+    // SDC-2: the pool is re-read in the same batch as the LP mint, the mints and Clock.
+    jest.spyOn(rpc, "getMultipleAccountsWithInfo").mockResolvedValue({ ok: true, data: [account(cfg.programs.cofferPool, data), account(TOKEN_PROGRAM_ID, mint), account(TOKEN_PROGRAM_ID, mint), kind === "absent" ? null : account(SystemProgram.programId, Buffer.alloc(0)), account(SystemProgram.programId, clock)] });
     const client = new CofferPoolClient({ config: cfg, poolAddress: pool, rpc });
     const result = await client.sync();
     expect(result.ok).toBe(true);

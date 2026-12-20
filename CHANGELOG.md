@@ -3,6 +3,104 @@
 Entries below 0.2.0 keep the names in use at the time (`BPT`, `Cubic*`,
 `cubic_pool`); they were not rewritten.
 
+## 2.3.0 — Security audit fixes (December 2026)
+
+Fixes from the infrastructure audit of 2026-12-17 (finding IDs in brackets). Works with the current backend; the new
+swap-route fields are optional and arrive with the backend's audit release. Minor bump because of SDC-1 and
+SDK-MAIN-001.
+
+Breaking changes — check these before upgrading:
+
+- BREAKING (TS) [SDC-1]: `PoolAdminCampaignSetupParams.programId` is required (`programId(cfg, "cofferRewards")`);
+  `buildPoolAdminCampaignSetup` throws when the backend's `params.programId` differs.
+- BREAKING (tx shape) [SDK-MAIN-001]: `buildSwapTx` / `CofferPoolClient.buildSwapTx` add one instruction (idempotent
+  create of the output ATA, right before the swap). Code that indexes the swap by position or relies on the old
+  instruction count must adjust, or pass `SwapParams.createOutputAta: false`.
+- BREAKING (default) [SDC-7]: `getConfig("devnet")` now targets the v6.1 devnet programs (`DEVNET_V61_PROGRAMS`,
+  rewards `AWX5…`). The old table stays exported as `DEVNET_V6_LEGACY_PROGRAMS`. The mainnet default is unchanged.
+- BREAKING (behaviour) [SDC-9]: non-idempotent requests (`createPool`, `bindReferral`, `registerPoolAdminCampaign`,
+  `createPoolAdminBoost`, `updatePoolAdminBoost`, `stopPoolAdminBoost`, `cancelPoolAdminBoost`, generic `post()`,
+  auth refresh) are no longer re-sent after a timeout, transport error or 5xx (still re-sent after 429). Callers that
+  relied on the SDK's retry must check the outcome themselves before sending again.
+- CHANGED (behaviour) [SDC-2]: `getConfig(network, { rpcEndpoint })` uses that endpoint alone; the SDK's public
+  `DEFAULT_RPC_ENDPOINTS` are appended only with the new `appendPublicRpcFallbacks: true`.
+- CHANGED (types) [SDK-MAIN-008]: `listPools()` returns `PoolSummary[]` and `getPool()` a `PoolSummary` instead of
+  the raw `{ success, data }` envelope.
+
+Transactions and math:
+
+- CHANGED [SDK-MAIN-001]: the swap builders create the output ATA idempotently (a swap into a token the wallet never
+  held used to fail on-chain). Opt out with `SwapParams.createOutputAta: false`.
+- NEW [SDC-3] `SwapParams.maxStateAgeMs` (default `DEFAULT_MAX_STATE_AGE_MS` = 30 000): `CofferPoolClient.buildSwapTx`
+  without an explicit `minAmountOut` refuses pool state synced longer ago, with the new `SdkErrorCode`
+  `pool_state_stale`.
+- CHANGED [SDC-1, SDK-MAIN-010]: besides the required `programId`, `buildPoolAdminCampaignSetup` takes an optional
+  `expectedBackendSigner` that pins `params.backendSigner`, and throws for a `depositRaw` / `payoutLimitRaw` that is
+  not a u64 (a negative deposit used to be skipped silently).
+- CHANGED [SDK-MAIN-011]: `hookAccountSlice` has no localnet default any more: an active hook without
+  `cofferPoolProgramId` throws (the localnet default derived the wrong hook caller PDA on mainnet).
+- FIX [SDK-MAIN-002]: the add-liquidity preflight and the remove-liquidity tail price on the priced LP supply
+  (vesting included) instead of the raw mint supply. NEW `exitTransferAmounts` (math/surgeBucket),
+  `builderPricedSupply` (math/lpTransferFee), `poolLpTokenProgram` (utils/pda); `ResolveExtraAccountsParams.nowSeconds`.
+- FIX [SDK-MAIN-002]: the remove-liquidity builder and `resolveRemoveLiquidityExtraAccounts` also cover the slots that
+  start paying while a pending LP burn stream vests between the snapshot and execution (payouts only rise with the
+  clock): receive ATAs and hook / memo tails are picked at the fully vested supply too. NEW `fullyVestedLpSupplyOf`.
+- CHANGED [SDC-7]: LP-touching builders throw for a `PoolInfo` snapshot without `lpTokenProgram`, unless it states
+  `layoutVersion: 0` (pre-v6.1, classic SPL LP mint); the LP token program is no longer guessed. `sync()` sets it.
+- NEW [SDC-6] `MAX_VIRTUAL_RESCALE_MULTIPLIER` = 1e12 (the contract's cap) and `isValidRescaleMultiplier`:
+  `applyRescale`, `rescaleMultiplierArg`, `ProtocolActions.poolRescaleVirtualBalances` and
+  `buildRescaleVirtualBalancesIx` reject larger multipliers; `minRescaleMultiplier` returns `null` when a repair needs
+  more.
+- FIX [SDK-MAIN-005]: `buildVersionedTx` / `compileBuiltTx` return an `SdkResult` error on a blockhash or compile
+  failure instead of rejecting.
+- FIX [SDK-MAIN-007]: `getSelloffWindowStatus`, `quoteRescaleVirtualBalances` and `PlannedZapClient.replayAt` return
+  `invalid_input` for NaN, fractional or infinite input (`replayAt(-1)` included).
+- FIX [SDK-MAIN-003]: no Node `crypto` import any more (`atomicDeploy`, `poolIdentity` use `@noble/hashes`), so
+  `dist` bundles for the browser; `npm run check:browser` checks it.
+
+Config and RPC:
+
+- CHANGED [SDC-7]: devnet default moved to v6.1, see Breaking changes.
+- FIX [SDC-2]: `RpcClient` no longer sends `params.headers` (e.g. a paid RPC's API key) to the SDK's public
+  `DEFAULT_RPC_ENDPOINTS` fallbacks.
+- CHANGED [SDC-2]: a custom `rpcEndpoint` is used alone unless `appendPublicRpcFallbacks: true` (or list the public
+  endpoints in `rpcEndpoints`).
+- NEW [SDC-2] `RpcClientParams.primaryRetryMs` (default 30 000): after that long on a fallback, the next call tries the
+  primary endpoint first again (it used to stay on the fallback for the life of the client).
+- CHANGED [SDC-2]: `CofferPoolClient.sync` reads pool, LP mint, token mints and Clock in one `getMultipleAccounts`
+  batch (one slot); it can return `unsupported_pool_state` when the mint set changes between reads.
+
+Backend client:
+
+- FIX [SDK-MAIN-008]: `listPools()` returns `PoolSummary[]` over every page (it returned the raw first-page envelope),
+  `getPool()` returns the mapped `PoolSummary`; an unmappable row gives `parse_failure`; a pool repeated across pages
+  (a registration between two page fetches shifts the offset) is listed once. `getPoolChart()` /
+  `getPoolTokenChart()` unwrap `{ success, data }`; a non-object body gives `backend_invalid_response`.
+- NEW [SDK-MAIN-004] `REWARD_VOUCHER_ERROR_CODES` (readonly tuple); `RewardVoucherErrorCode` is derived from it and
+  gains `campaign_registered`, `campaign_live`, `campaign_generations`, `paused`, `not_protocol_campaign`;
+  `getRewardsApiError` recognises all of them (it used to drop most of the documented codes).
+- NEW (backend mirror) optional `SwapRouteEntry.tokenInMint` / `tokenOutMint` / `poolLayout` (`"v5" | "v6" | "v6.1"`)
+  and `SwapRouteResponse.requestedAmountIn`.
+- CHANGED [SDC-9]: non-idempotent requests are not re-sent after an ambiguous outcome (see Breaking changes); a
+  timed-out attempt aborts its fetch (`AbortSignal`) instead of overlapping the next one.
+- FIX [SDC-8]: string path params are percent-encoded, and a path segment of `""`, `"."` or `".."` (also as `%2e`)
+  gives `invalid_input` without a request (fetch resolved `getPoolTxStats("..")` to `/api/tx-stats`); numeric path
+  ids (epoch, campaignId, boostId) that are not non-negative safe integers give `invalid_input` without a request.
+- FIX [SDK-MAIN-009]: a request body `JSON.stringify` cannot serialize (bigint, cycle) gives `invalid_input` instead
+  of a rejected promise.
+
+Package and release:
+
+- [SC-NEW-7, INF-9] `publishConfig.provenance`, `repository.url`, `engines.node >= 18`; CI and a provenance release
+  workflow under `.github/workflows` (publishing needs the repo variable `NPM_RELEASE_ENABLED=true`). Both install
+  with `npm ci --ignore-scripts`; the release runs lint/build/tests in a job without an OIDC token and publishes from
+  a separate job (`npm publish --provenance --ignore-scripts`).
+- [SCV-12] `overrides.toml ^5.0.1`. Consumers: a library's `overrides` do not reach your install. `toml` 3.0.0 comes
+  through `@coral-xyz/anchor` (the SDK never parses TOML) — add `"overrides": { "toml": "^5.0.1" }` to your own
+  package.json. `bigint-buffer` (through `@solana/spl-token`) has no patched release; installing with
+  `--ignore-scripts` skips its native build and it falls back to pure JS.
+- [SDK-MAIN-006] Event fixtures regenerated (`idlSha256` of both IDLs); `npm run fixtures:events:check` passes.
+
 ## 2.2.0 — Pool campaigns ("Pool Cup")
 
 Needs the backend with pool campaigns (December 2026); see [POOL_CAMPAIGNS.md](docs/POOL_CAMPAIGNS.md).

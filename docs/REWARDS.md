@@ -14,7 +14,9 @@ and how to show boosts in the app; this file covers the SDK side. Program:
 `coffer_rewards` of contracts v6.1, mainnet id
 `2XGGEHUSRYAqYZ5qdTFJjFnFkiQLWvMW6iMsooaJAZtg` (`COFFER_REWARDS_PROGRAM_ID`);
 the devnet rc9 stand runs `AWX5kWCVJ6UxBtQceNM6G39sq1n8DjJPSpHbtS345pP7`
-(`DEVNET_V61_REWARDS_PROGRAM_ID`, in `DEVNET_V61_PROGRAMS`).
+(`DEVNET_V61_REWARDS_PROGRAM_ID`, in `DEVNET_V61_PROGRAMS` — the default
+`getConfig("devnet")` table, so `programId(getConfig("devnet"), "cofferRewards")`
+returns it).
 `src/idl/coffer_rewards.json` is a copy of contracts `idl/coffer_rewards.json`
 of v6.1-rc9 (sha256 `1ec8bfa8…c477bbe`, pinned in `tests/rewards.test.ts`).
 
@@ -228,7 +230,10 @@ boosts under these rules (backend `docs/BOOSTS.md` §9):
 ```ts
 import {
   CofferBackendClient, buildPoolAdminCampaignSetup, suggestedPayoutLimit, getRewardsApiError,
+  getConfig, programId,
 } from "@coffer_so/sdk";
+
+const cfg = getConfig("mainnet"); // devnet: getConfig("devnet") (the v6.1 stand)
 
 // JWT of the pool admin (setTokens after sign-in).
 const params = await api.getPoolAdminCampaignParams(pool, "native");       // or the mint
@@ -240,6 +245,8 @@ if (params.data.state === "free") {
     asset: { native: true },            // or { mint, tokenProgram }
     depositRaw: 30_000_000_000n,        // owed + every budget you will run
     payoutLimitRaw: suggestedPayoutLimit(1_000_000_000n), // 1.5 × the daily budget
+    programId: programId(cfg, "cofferRewards"), // required: the backend's params.programId must match
+    // expectedBackendSigner,              // optional: pin the backend's payout signer
   });
   // sign and send `instructions` with the admin's wallet, wait for finalized
 }
@@ -249,6 +256,14 @@ const preview = await api.previewPoolAdminBoost(pool, { campaignId, startAt, end
 const boost = await api.createPoolAdminBoost(pool, { campaignId, startAt, endAt, budgetRaw, capBps });
 if (!boost.ok) getRewardsApiError(boost.error)?.code; // "not_funded" | "payout_limit_low" | "cap_required" | …
 ```
+
+`buildPoolAdminCampaignSetup` never trusts the backend for the program: it
+requires `programId` from your own config and throws when
+`params.programId` names another program (the campaign PDA would otherwise be
+derived from the backend's answer too, which proves nothing). Pass
+`expectedBackendSigner` to pin the payout signer as well. `depositRaw` must be
+a u64 (`0n` = no deposit; a negative value throws instead of skipping the
+deposit), `payoutLimitRaw` a u64 above 0.
 
 Later: `getPoolAdminCampaigns(pool)` (funding: `depositToFullRaw`,
 `withdrawableFullRaw`, the limit), `updatePoolAdminBoost`,

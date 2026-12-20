@@ -3,6 +3,7 @@ import { SdkResult } from "../types/result";
 import { RetryOptions } from "../utils/retry";
 import { err, ok } from "../types/result";
 import { toSdkError } from "../utils/errors";
+import { DEFAULT_RPC_ENDPOINTS } from "../config/networks";
 
 export interface RpcClientParams {
   endpoint?: string;
@@ -12,12 +13,24 @@ export interface RpcClientParams {
   fallbackEndpoints?: string[];
   apiKey?: string;
   commitment?: Commitment;
-  /** Optional headers (e.g. for Helius/Triton auth). */
+  /**
+   * Optional headers (e.g. for Helius/Triton auth). Sent to the primary
+   * endpoint and to the caller's own fallbacks, never to the SDK's public
+   * default endpoints (`DEFAULT_RPC_ENDPOINTS`, which `getConfig` appends
+   * after a custom `rpcEndpoint` only with `appendPublicRpcFallbacks`):
+   * credentials must not leak to a third party.
+   */
   headers?: Record<string, string>;
   /** Per-endpoint timeout before the next RPC endpoint is tried. */
   timeoutMs?: number;
   /** Backoff schedule between endpoint attempts. Defaults to no delay. */
   backoffMs?: number[];
+  /**
+   * After this long on a fallback endpoint, the next call tries the primary
+   * (`endpoints[0]`) first again instead of staying on the fallback for the
+   * life of the client. Default 30 000 ms; 0 tries the primary on every call.
+   */
+  primaryRetryMs?: number;
   /** Test hook for injecting lightweight fake connections. */
   connectionFactory?: (endpoint: string) => Pick<
     Connection,
@@ -38,22 +51,26 @@ export class RpcClient {
   private readonly defaultCommitment: Commitment;
   private readonly timeoutMs: number;
   private readonly backoffMs: number[];
+  private readonly primaryRetryMs: number;
   private activeEndpointIndex = 0;
+  /** When the client last moved off the primary (`Date.now()`). */
+  private fallbackSince = 0;
 
   constructor(params: RpcClientParams) {
     this.defaultCommitment = params.commitment ?? "confirmed";
     this.timeoutMs = params.timeoutMs ?? 2_000;
     this.backoffMs = params.backoffMs ?? [];
+    this.primaryRetryMs = Math.max(0, params.primaryRetryMs ?? 30_000);
     this.endpoints = normalizeEndpoints(params);
     if (this.endpoints.length === 0) {
       throw new Error("RpcClient requires at least one endpoint");
     }
-    this.connections = this.endpoints.map((endpoint) =>
+    this.connections = this.endpoints.map((endpoint, i) =>
       params.connectionFactory
         ? params.connectionFactory(endpoint)
         : new Connection(endpoint, {
             commitment: this.defaultCommitment,
-            httpHeaders: params.headers,
+            httpHeaders: headersFor(endpoint, i, params.headers),
           })
     );
   }
@@ -117,10 +134,18 @@ export class RpcClient {
     const shouldRetry = retry.shouldRetry ?? defaultShouldRetry;
     let lastError: unknown;
 
+    // Primary recovery (SDC-2): a fallback is a temporary detour, not where
+    // the client lives from the first 2 s timeout on.
+    if (this.activeEndpointIndex !== 0 && Date.now() - this.fallbackSince >= this.primaryRetryMs) {
+      this.activeEndpointIndex = 0;
+    }
+    const startIndex = this.activeEndpointIndex;
+
     for (let attempt = 0; attempt < attempts; attempt++) {
-      const endpointIndex = (this.activeEndpointIndex + attempt) % this.connections.length;
+      const endpointIndex = (startIndex + attempt) % this.connections.length;
       try {
         const data = await withTimeout(operation(this.connections[endpointIndex]), timeoutMs);
+        if (endpointIndex !== 0 && this.activeEndpointIndex === 0) this.fallbackSince = Date.now();
         this.activeEndpointIndex = endpointIndex;
         return ok(data);
       } catch (e) {
@@ -148,6 +173,14 @@ function normalizeEndpoints(params: RpcClientParams): string[] {
       : params.endpoint
     : undefined;
   return dedupe([primary, ...(params.fallbackEndpoints ?? [])].filter(Boolean) as string[]);
+}
+
+const PUBLIC_DEFAULT_ENDPOINTS = new Set(Object.values(DEFAULT_RPC_ENDPOINTS).flat());
+
+/** Custom headers go to the primary and to the caller's own endpoints, never to an SDK public default (SDC-2). */
+function headersFor(endpoint: string, index: number, headers: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  return index === 0 || !PUBLIC_DEFAULT_ENDPOINTS.has(endpoint) ? headers : undefined;
 }
 
 function dedupe(endpoints: string[]): string[] {

@@ -151,6 +151,8 @@ function poolWithFeeToken(): PoolInfo {
     tokens,
     unsupportedTokenIndices: [2],
     lpMint: pk(),
+    // Manual snapshot: the LP mint owner must be explicit (SDC-7).
+    lpTokenProgram: TOKEN_PROGRAM_ID,
     lpTotalSupply: new BN(1_000_000_000),
     swapFeeRate: 0,
     protocolFeeRate: 0,

@@ -323,5 +323,6 @@ const config = getConfig("devnet", { programs: DEVNET_V61_CANDIDATE_PROGRAMS });
 
 These are compiled public IDs, not a deployment or authority attestation.
 Check the exact owner-devnet ELF/IDL pins and devnet genesis before signing.
-The historical default network table is unchanged; `getConfig("devnet")` alone
-does not select this candidate. The owner deploys and validates it separately.
+`getConfig("devnet")` alone selects the v6.1 rc9 stand (`DEVNET_V61_PROGRAMS`,
+the devnet default since SDC-7; the retired v6 stand is `DEVNET_V6_LEGACY_PROGRAMS`),
+not this candidate. The owner deploys and validates it separately.

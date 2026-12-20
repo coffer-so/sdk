@@ -12,7 +12,9 @@ import { PoolInfo } from "../types/pool";
 import { AddLiquidityParams, RemoveLiquidityParams, SwapParams } from "../types/tx";
 import { deriveAta } from "../utils/pda";
 import { AccountReader, MintSnapshot, resolveTransferExtraAccounts, ResolveTransferExtraAccountsOptions, TransferLeg } from "../utils/transferProfile";
-import { calculateExitPayout } from "../math/surgeBucket";
+import { exitTransferAmounts } from "../math/surgeBucket";
+import { fullyVestedLpSupplyOf, pricedLpSupplyOf } from "../math/lpTransferFee";
+import { MathError } from "../math/fixedPoint";
 import { tokenSurgeBucket } from "./quote-math";
 
 const bi = (v: BN): bigint => BigInt(v.toString());
@@ -29,6 +31,12 @@ export interface ResolveExtraAccountsParams extends ResolveTransferExtraAccounts
    * on to keep the tail consistent with that snapshot.
    */
   mintSnapshots?: MintSnapshot[];
+  /**
+   * Clock seconds the remove-liquidity payout is priced at (default: the
+   * snapshot's `chainTimestamp`). Only read when the pool has a pending LP
+   * burn stream, whose vested part the program excludes from the supply.
+   */
+  nowSeconds?: number;
 }
 
 async function mintSnapshots(reader: AccountReader, pool: PoolInfo, indices: number[], params: ResolveExtraAccountsParams): Promise<MintSnapshot[]> {
@@ -63,8 +71,9 @@ export async function resolveSwapExtraAccounts(
   const inTok = pool.tokens[params.tokenInIndex], outTok = pool.tokens[params.tokenOutIndex];
   const legs: TransferLeg[] = [
     { mint: inTok.mint, tokenProgram: inTok.tokenProgram, source: deriveAta(params.user, inTok.mint, inTok.tokenProgram), destination: inTok.vault, authority: params.user, amount: bi(params.amountIn) },
-    // The output ATA may not exist yet (first swap into this mint); the swap
-    // transaction creates it idempotently ahead of the instruction.
+    // The output ATA may not exist yet (first swap into this mint):
+    // `buildSwapTx` prepends an idempotent create for it unless the caller
+    // passes `createOutputAta: false` (and then creates it itself).
     { mint: outTok.mint, tokenProgram: outTok.tokenProgram, source: outTok.vault, destination: deriveAta(params.user, outTok.mint, outTok.tokenProgram), authority: pool.address, amount: bi(params.amountOut), destinationCreatedInTx: true, destinationOwner: params.user },
   ];
   return resolveTransferExtraAccounts(reader, legs, await mintSnapshots(reader, pool, indices, options), coreKeys(pool, params.user), options);
@@ -92,7 +101,11 @@ export async function resolveAddLiquidityExtraAccounts(
 
 /**
  * Tail for `remove_liquidity`: one vault→user transfer per leg with a
- * positive proportional payout at the synced state.
+ * positive proportional payout at the synced state, priced on the same
+ * supply and exit-fee rule as `quoteRemove` (`exitTransferAmounts` at
+ * `pricedLpSupplyOf`), plus every slot that starts paying while a pending
+ * LP burn stream vests up to execution. A refused exit (`ExitPaysNothing`,
+ * …) throws.
  */
 export async function resolveRemoveLiquidityExtraAccounts(
   reader: AccountReader,
@@ -100,9 +113,26 @@ export async function resolveRemoveLiquidityExtraAccounts(
   params: Pick<RemoveLiquidityParams, "user" | "lpAmount">,
   options: ResolveExtraAccountsParams = {}
 ): Promise<AccountMeta[]> {
-  const supply = bi(pool.lpTotalSupply);
-  const { legs: exitLegs } = calculateExitPayout(pool.tokens.map(t => bi(t.actualBalance)), pool.tokens.map(t => tokenSurgeBucket(t, pool)), bi(params.lpAmount), supply, pool.withdrawFeeBps ?? 0);
-  const payouts = exitLegs.map(l => l.transferAmount);
+  // The program pays exits on the PRICED supply (mint supply net of the
+  // vested LP burn stream), never the raw mint supply (SDK-MAIN-002).
+  const supply = pricedLpSupplyOf(pool, options.nowSeconds);
+  const actual = pool.tokens.map(t => bi(t.actualBalance));
+  const surge = pool.tokens.map(t => tokenSurgeBucket(t, pool));
+  const { transferAmounts: payouts } = exitTransferAmounts(actual, surge, bi(params.lpAmount), supply, pool.withdrawFeeBps ?? 0);
+  // The burn stream keeps vesting until execution, so payouts only rise:
+  // a slot paying 0 at `supply` can pay at the execution Clock. Add every
+  // slot that pays at the fully vested (smallest) supply, with that payout,
+  // so the hook / memo tail matches the ATAs `buildRemoveLiquidityTx` creates.
+  const vestedSupply = fullyVestedLpSupplyOf(pool);
+  if (vestedSupply !== null && vestedSupply > 0n) {
+    try {
+      exitTransferAmounts(actual, surge, bi(params.lpAmount), vestedSupply, pool.withdrawFeeBps ?? 0).transferAmounts
+        .forEach((p, i) => { if (payouts[i] === 0n && p > 0n) payouts[i] = p; });
+    } catch (e) {
+      // The exit is priced (and refused or not) on `supply` above; a refusal at the vested bound adds nothing.
+      if (!(e instanceof MathError)) throw e;
+    }
+  }
   const indices = payouts.flatMap((p, i) => (p > 0n ? [i] : []));
   if (!needsResolution(pool, indices)) return [];
   const legs: TransferLeg[] = indices.map((i) => {

@@ -47,7 +47,15 @@ export interface CofferConfigOverrides {
    * partial object overrides only the listed programs.
    */
   programs?: Partial<NetworkPrograms>;
+  /**
+   * The caller's RPC. Used alone: the SDK's public `DEFAULT_RPC_ENDPOINTS`
+   * are not appended unless `appendPublicRpcFallbacks` is true, so pool
+   * state, mints and Clock never silently come from a third-party RPC.
+   */
   rpcEndpoint?: string;
+  /** Opt-in: append the network's public `DEFAULT_RPC_ENDPOINTS` after `rpcEndpoint`. */
+  appendPublicRpcFallbacks?: boolean;
+  /** Ordered endpoint list, used as-is (takes precedence over `rpcEndpoint`). */
   rpcEndpoints?: string[];
   rpcTimeoutMs?: number;
   rpcCommitment?: Commitment;
@@ -81,7 +89,11 @@ function resolveRpcEndpoints(network: Network, overrides: CofferConfigOverrides)
     return dedupe(overrides.rpcEndpoints);
   }
   if (overrides.rpcEndpoint) {
-    return dedupe([overrides.rpcEndpoint, ...DEFAULT_RPC_ENDPOINTS[network]]);
+    // A custom (trusted / keyed) RPC is not mixed with public endpoints
+    // behind the caller's back (SDC-2); fallbacks are an explicit opt-in.
+    return overrides.appendPublicRpcFallbacks
+      ? dedupe([overrides.rpcEndpoint, ...DEFAULT_RPC_ENDPOINTS[network]])
+      : [overrides.rpcEndpoint];
   }
   return [...DEFAULT_RPC_ENDPOINTS[network]];
 }
@@ -186,6 +198,12 @@ export const HOOK_CALLBACKS = [
 export const MIN_VIRTUAL_BALANCE_ABS = 1_000n;
 /** T22: `rescale_virtual_balances` refuses a multiplier below 2 (`InvalidVirtualRescale`). */
 export const MIN_VIRTUAL_RESCALE_MULTIPLIER = 2n;
+/**
+ * T22: and above 1e12 (`MAX_VIRTUAL_RESCALE_MULTIPLIER` in the program's
+ * constants.rs, `InvalidVirtualRescale`, "must be within 2..=1e12"). Mirrored
+ * so a governance-delayed repair is refused at queue time, not at execution.
+ */
+export const MAX_VIRTUAL_RESCALE_MULTIPLIER = 1_000_000_000_000n;
 /** FIX-6 / T22: decimals are pinned per slot and clamped at 18 for the floor (`10^18 < 2^63`). */
 export const MAX_TOKEN_DECIMALS = 18;
 /** T5: Treasury vault PDA seed `[b"vault", mint]` under protocol_admin — the only accepted protocol-fee recipient. */

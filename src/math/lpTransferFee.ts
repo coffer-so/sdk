@@ -275,6 +275,37 @@ export function pricedLpSupplyOf(pool: {
 }
 
 /**
+ * {@link pricedLpSupplyOf} for the transaction builders, which only see a
+ * snapshot: the mint supply when the pool has no LP burn stream, the priced
+ * supply at the snapshot's `chainTimestamp` when it has one, and `null` when
+ * a stream is pending but the snapshot carries no timestamp (a manual
+ * snapshot) — callers then skip supply-dependent preflights instead of
+ * guessing on the raw mint supply.
+ */
+export function builderPricedSupply(pool: Parameters<typeof pricedLpSupplyOf>[0]): bigint | null {
+  if (lpBurnStreamOf(pool).pending !== 0n && pool.chainTimestamp === undefined) return null;
+  return pricedLpSupplyOf(pool);
+}
+
+/**
+ * The smallest supply the pool can be priced on from this snapshot on: the
+ * mint supply net of the whole pending burn stream (fully vested). The
+ * vested drip only grows with the clock, so the priced supply only falls and
+ * every exit payout only rises between the snapshot and execution; a builder
+ * that picks receive ATAs / hook tails on the snapshot supply alone can miss a
+ * slot that starts paying a few seconds later. `null` when nothing is pending
+ * (the snapshot supply is then exact). Throws `MathError("MathUnderflow")`
+ * when the stream exceeds the mint supply (inconsistent state).
+ */
+export function fullyVestedLpSupplyOf(pool: Parameters<typeof pricedLpSupplyOf>[0]): bigint | null {
+  const { pending } = lpBurnStreamOf(pool);
+  if (pending === 0n) return null;
+  const mintSupply = assertU64(BigInt(pool.lpTotalSupply.toString()), "mintSupply");
+  if (pending > mintSupply) throw new MathError("MathUnderflow");
+  return mintSupply - pending;
+}
+
+/**
  * `lp_transfer_fee_settle(s, burned, now)`: the stream after burning
  * `burned` (≤ `drip(now)`) at `now` — the remainder keeps its end, the
  * segment start moves to `now` only when something burned (a collect whose

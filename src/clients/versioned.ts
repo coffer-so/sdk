@@ -9,6 +9,7 @@ import {
 import { PoolInfo } from "../types/pool";
 import { BuiltTx } from "../types/tx";
 import { SdkResult, err, ok } from "../types/result";
+import { toSdkError } from "../utils/errors";
 
 /**
  * Compile a set of instructions into a `VersionedTransaction` (v0),
@@ -55,14 +56,25 @@ export async function buildVersionedTx(
     }
   }
 
-  const { blockhash } = await conn.getLatestBlockhash("confirmed");
-  const msg = new TransactionMessage({
-    payerKey: payer,
-    recentBlockhash: blockhash,
-    instructions,
-  }).compileToV0Message(alts);
-
-  return ok({ tx: new VersionedTransaction(msg), alts });
+  // Both steps can throw; the declared contract is an SdkResult, never a
+  // rejected promise (SDK-MAIN-005).
+  let blockhash: string;
+  try {
+    ({ blockhash } = await conn.getLatestBlockhash("confirmed"));
+  } catch (e) {
+    const sdkError = toSdkError(e);
+    return err(sdkError.code, sdkError.humanMessage, e);
+  }
+  try {
+    const msg = new TransactionMessage({
+      payerKey: payer,
+      recentBlockhash: blockhash,
+      instructions,
+    }).compileToV0Message(alts);
+    return ok({ tx: new VersionedTransaction(msg), alts });
+  } catch (e) {
+    return err("tx_build_failed", "Failed to compile the v0 transaction message", e);
+  }
 }
 
 /**

@@ -401,6 +401,8 @@ export class PlannedZapClient {
 
   /** Re-price a fixed plan at another Clock second on the same snapshot (window decay only). */
   replayAt(quote: PlannedZapQuote, nowSeconds: number): SdkResult<ZapQuote> {
+    // `BigInt(1.5 | NaN)` would throw a RangeError past the SdkResult contract (SDK-MAIN-007).
+    if (!Number.isSafeInteger(nowSeconds) || nowSeconds < 0) return err("invalid_input", "nowSeconds must be a non-negative integer");
     try {
       const economics = replay({ ...quote.quotePool, now: BigInt(nowSeconds) }, quote.tokenInIndex, BigInt(quote.amountIn.toString()), quote.plan.allocations);
       assertZapDepositRoundingLoss(quote.quotePool, economics, quote.slippageHundredthsBps ?? this.config.defaults.slippageHundredthsBps);

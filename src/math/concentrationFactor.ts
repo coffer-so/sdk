@@ -21,7 +21,7 @@
  * the HR-01 price-skew extraction); at `V > A` the error is `< 1 / V_raw`
  * relative and the floor bounds it.
  */
-import { MAX_TOKEN_DECIMALS, MIN_VIRTUAL_BALANCE_ABS, MIN_VIRTUAL_RESCALE_MULTIPLIER } from "../config";
+import { MAX_TOKEN_DECIMALS, MAX_VIRTUAL_RESCALE_MULTIPLIER, MIN_VIRTUAL_BALANCE_ABS, MIN_VIRTUAL_RESCALE_MULTIPLIER } from "../config";
 import { SelloffState, rescaleWindowOnVbChange } from "./maxSelloff";
 import { MathError, U64_MAX, assertU64 } from "./fixedPoint";
 
@@ -100,7 +100,7 @@ export interface RescaleResult {
 }
 
 /**
- * `rescale_virtual_balances::apply_rescale`: `multiplier ≥ 2`
+ * `rescale_virtual_balances::apply_rescale`: `2 ≤ multiplier ≤ 1e12`
  * (`InvalidVirtualRescale`), every `V_i · multiplier` checked
  * (`MathOverflow`; `V_i = 0` is `InvalidVirtualBalances`), then the result
  * must satisfy the strict invariant and — when `decimals` are given — the
@@ -114,7 +114,7 @@ export function applyRescale(
   windows?: readonly SelloffState[],
 ): RescaleResult {
   assertU64(multiplier, "multiplier");
-  if (multiplier < MIN_VIRTUAL_RESCALE_MULTIPLIER) throw new MathError("InvalidVirtualRescale");
+  if (!isValidRescaleMultiplier(multiplier)) throw new MathError("InvalidVirtualRescale");
   const n = virtualBalances.length;
   if (actualBalances.length !== n || (decimals && decimals.length !== n)) throw new MathError("InvalidArrayLength");
   if (windows && windows.length !== n) throw new MathError("InvalidArrayLength");
@@ -138,8 +138,9 @@ export function applyRescale(
 
 /**
  * Smallest multiplier `m ≥ 2` that repairs every slot (`V_i · m > A_i`) and,
- * with `decimals`, meets every floor; `null` when no `u64` multiplier does
- * (a slot with `V = 0`, or the product would overflow). The runbook's
+ * with `decimals`, meets every floor; `null` when no accepted multiplier does
+ * (a slot with `V = 0`, the product would overflow, or the repair needs more
+ * than `MAX_VIRTUAL_RESCALE_MULTIPLIER`). The runbook's
  * `CME49e5C…` repair is `1e9`; this helper gives the lower bound, callers
  * usually round up to a power of ten.
  */
@@ -156,6 +157,12 @@ export function minRescaleMultiplier(virtualBalances: readonly bigint[], actualB
     const need = needConcentrationFactor > needFloor ? needConcentrationFactor : needFloor;
     if (need > m) m = need;
   }
+  if (m > MAX_VIRTUAL_RESCALE_MULTIPLIER) return null;
   for (let i = 0; i < n; i++) if (virtualBalances[i] * m > U64_MAX) return null;
   return m;
+}
+
+/** The program's accepted `rescale_virtual_balances` range: `2..=1e12` (`InvalidVirtualRescale` outside). Shared by every SDK rescale path (SDC-6). */
+export function isValidRescaleMultiplier(multiplier: bigint): boolean {
+  return multiplier >= MIN_VIRTUAL_RESCALE_MULTIPLIER && multiplier <= MAX_VIRTUAL_RESCALE_MULTIPLIER;
 }

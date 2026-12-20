@@ -93,7 +93,7 @@ export { calcSurgeFeeRate, calcSurgeFeePct, calcSurgeFeeAmount, SURGE_FEE_SEGMEN
 export type { SurgeFeeAmountParams } from "./math/surgeFee";
 export { RpcClient } from "./clients/RpcClient";
 export { CofferBackendClient } from "./clients/CofferBackendClient";
-export { CofferPoolClient } from "./clients/CofferPoolClient";
+export { CofferPoolClient, DEFAULT_MAX_STATE_AGE_MS } from "./clients/CofferPoolClient";
 export { PlannedZapClient, planHasSwapLeg, probeInstructionPresence, classifyInstructionProbe } from "./clients/plannedZap/PlannedZapClient";
 export type { PlannedZapClientParams, PlannedZapQuote, PlannedZapExtraAccounts, PlannedZapRoute, RoutedSupport, RoutedProbeStatus, BuiltDirectZapTx } from "./clients/plannedZap/PlannedZapClient";
 export { buildPlannedZapIx, buildRoutedZapIx, buildRoutedZapInstruction, buildDirectZapIx, routedZapComputeBudgetIxs, plannedZapAccounts, encodeAllocationPlan, PLANNED_ZAP_CU_LIMIT, PLANNED_ZAP_MAX_TOKENS, PLANNED_ZAP_MIN_TOKENS, PLANNED_ZAP_DISCRIMINATOR_HEX, ROUTED_ZAP_DISCRIMINATOR_HEX, ROUTED_ZAP_HEAP_FRAME_BYTES } from "./clients/plannedZap/instruction";
@@ -137,7 +137,7 @@ export { toSdkError, describeProgramError, containsRoutedDepositInstruction } fr
 export { decodeMintAccount, validatePlannedZapLpMint, validateTransferMintSnapshot } from "./parsers/mintAccount";
 export { parseCofferPoolEvents } from "./parsers/events";
 export { BorshReader } from "./parsers/borsh";
-export { getRewardsApiError } from "./clients/CofferBackendClient";
+export { getRewardsApiError, REWARD_VOUCHER_ERROR_CODES } from "./clients/CofferBackendClient";
 export { buildContractInstructionWithProgramId } from "./clients/contract-instructions";
 export { COFFER_REWARDS_IDL } from "./idl";
 export {
@@ -484,7 +484,7 @@ export {
   checkSeedConcentrationFactor, checkFundConcentrationFactor, applyRescale, minRescaleMultiplier,
 } from "./math/concentrationFactor";
 export type { RescaleResult } from "./math/concentrationFactor";
-export { MIN_VIRTUAL_BALANCE_ABS, MIN_VIRTUAL_RESCALE_MULTIPLIER, MAX_TOKEN_DECIMALS } from "./config";
+export { MIN_VIRTUAL_BALANCE_ABS, MIN_VIRTUAL_RESCALE_MULTIPLIER, MAX_VIRTUAL_RESCALE_MULTIPLIER, MAX_TOKEN_DECIMALS } from "./config";
 export { buildSetHookDisabledIx, buildRescaleVirtualBalancesIx } from "./clients/tx-builders";
 export { rescaleMultiplierArg } from "./clients/AdminClient";
 export type {

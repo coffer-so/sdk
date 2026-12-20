@@ -62,6 +62,8 @@ export type SdkErrorCode =
   | "concentration_factor_invariant"
   /** rc5: a routed deposit (`deposit_single_token_routed` / `swap_route_join_v1`) died with `ProgramFailedToComplete` — the transaction needs `requestHeapFrame(64 KiB)` and enough compute units. */
   | "routed_heap_frame_required"
+  /** `CofferPoolClient.buildSwapTx`: the synced pool state is older than `maxStateAgeMs` and no explicit `minAmountOut` was given — `sync()` again or pass one. */
+  | "pool_state_stale"
   | "unknown";
 
 export const ok = <T>(data: T): SdkResult<T> => ({ ok: true, data });

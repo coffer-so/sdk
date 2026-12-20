@@ -4,7 +4,9 @@
  * order, token programs, weights, fee and (optionally) the launch state.
  * Port of `contracts/scripts/cli/pool-identity.ts`. No side effects.
  */
-import { randomBytes } from "crypto";
+// @noble/hashes instead of Node "crypto": this module is reachable from the
+// package root, which must bundle for the browser (SDK-MAIN-003).
+import { randomBytes } from "@noble/hashes/utils";
 import { PublicKey, type AccountInfo, type Commitment, type Connection } from "@solana/web3.js";
 import { POOL_SEED } from "../config";
 import { POOL_LAYOUT, POOL_LEN_V5, POOL_LEN_V61, TOKEN_SLOT_LAYOUT } from "../parsers/layout";
@@ -14,7 +16,7 @@ import type { ExpectedPoolIdentity, VerifiedPoolIdentity } from "../types/tx-v61
 export const POOL_ACCOUNT_DISCRIMINATOR = Buffer.from("89d22a16d19c2b4e", "hex");
 
 export function randomPoolIdU64(): bigint {
-  return randomBytes(8).readBigUInt64LE();
+  return Buffer.from(randomBytes(8)).readBigUInt64LE();
 }
 
 /** The subset of `Connection` `verifyCreatedPool` needs (lets tests stub it). */

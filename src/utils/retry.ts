@@ -22,9 +22,13 @@ const DEFAULT_BACKOFF_MS = [200, 500, 1500];
  * const res = await safeCall(() => connection.getAccountInfo(pk), { attempts: 3 });
  * if (!res.ok) showToast(res.error.humanMessage);
  * ```
+ *
+ * Each attempt gets its own `AbortSignal`, aborted when the attempt times
+ * out: pass it to `fetch` so a timed-out request is cancelled before the
+ * next attempt starts instead of staying in flight next to it.
  */
 export async function safeCall<T>(
-  operation: () => Promise<T>,
+  operation: (signal: AbortSignal) => Promise<T>,
   opts: RetryOptions = {}
 ): Promise<SdkResult<T>> {
   const attempts = opts.attempts ?? 3;
@@ -35,7 +39,8 @@ export async function safeCall<T>(
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      const raced = await withTimeout(operation(), timeoutMs);
+      const controller = new AbortController();
+      const raced = await withTimeout(operation(controller.signal), timeoutMs, controller);
       return ok(raced);
     } catch (e) {
       lastError = e;
@@ -68,9 +73,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+function withTimeout<T>(p: Promise<T>, ms: number, controller: AbortController): Promise<T> {
   return new Promise((resolve, reject) => {
-    const h = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    const h = setTimeout(() => {
+      // Reject first so the caller sees the timeout, not the AbortError the
+      // operation rejects with once its fetch is cancelled.
+      reject(new Error(`timed out after ${ms}ms`));
+      controller.abort();
+    }, ms);
     p.then(
       (v) => {
         clearTimeout(h);

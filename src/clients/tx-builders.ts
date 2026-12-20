@@ -20,7 +20,6 @@ import {
   MAX_LIQUIDITY_FEE_BPS,
   MAX_LP_TRANSFER_FEE_BPS,
   MIN_INITIAL_LP_SUPPLY,
-  MIN_LP_SUPPLY,
 } from "../config";
 import { COFFER_POOL_IDL, PROTOCOL_ADMIN_IDL, SINGLE_TOKEN_LIQUIDITY_IDL } from "../idl";
 import { PoolInfo } from "../types/pool";
@@ -46,13 +45,14 @@ import {
   SeedLiquidityRawParams,
   TxBuildOptionsV61,
 } from "../types/tx-v61";
-import { deriveAta, deriveLpMint, derivePoolPda } from "../utils/pda";
+import { deriveAta, deriveLpMint, derivePoolPda, poolLpTokenProgram } from "../utils/pda";
 import { buildContractInstruction } from "./contract-instructions";
-import { calcTokensOutGivenLpIn, calcJoinRatioAndLp, calcDepositCredit } from "../math/poolMath";
-import { checkFundConcentrationFactor, checkSeedConcentrationFactor, minVirtualBalance } from "../math/concentrationFactor";
+import { calcJoinRatioAndLp, calcDepositCredit } from "../math/poolMath";
+import { checkFundConcentrationFactor, checkSeedConcentrationFactor, isValidRescaleMultiplier, minVirtualBalance } from "../math/concentrationFactor";
 import { assertInteger, MathError } from "../math/fixedPoint";
 import { grossOfTransferFee, netOfTransferFee } from "../math/transferFee";
-import { navBalances, splitExitPayout } from "../math/surgeBucket";
+import { exitTransferAmounts, navBalances } from "../math/surgeBucket";
+import { builderPricedSupply, fullyVestedLpSupplyOf } from "../math/lpTransferFee";
 import { applyDepositFee } from "../math/liquidityFee";
 import { assertDepositRoundingLoss, checkDepositRounding } from "../math/liquidityRounding";
 import { assertTokensSupported } from "../utils/extensions";
@@ -182,7 +182,7 @@ const PROTOCOL_ADMIN_DISC = {
 };
 
 function lpProgram(pool: PoolInfo): PublicKey {
-  const program = pool.lpTokenProgram ?? TOKEN_PROGRAM_ID;
+  const program = poolLpTokenProgram(pool);
   if (!program.equals(TOKEN_PROGRAM_ID) && !program.equals(TOKEN_2022_PROGRAM_ID)) {
     throw new Error("LP mint must be owned by SPL Token or Token-2022");
   }
@@ -315,11 +315,27 @@ export function buildSwapTx(
   params: SwapParams & { minAmountOut: BN } & HookedParams & TxBuildOptionsV61
 ): BuiltTx {
   const units = hookCuBudget(pool, "swap", 400_000);
+  const migration = layoutMigrationPrefix(cfg, pool, params.user, params);
+  const swapIx = buildSwapIx(cfg, pool, params);
+  // The swap writes to the user's output ATA, which does not exist on a
+  // first swap into that mint: create it idempotently (payer = user) like
+  // the add/remove builders do, unless the caller handles it (SDK-MAIN-001).
+  const outTok = pool.tokens[params.tokenOutIndex];
+  const outputAta = params.createOutputAta === false ? [] : [
+    createAssociatedTokenAccountIdempotentInstruction(
+      params.user,
+      deriveAta(params.user, outTok.mint, outTok.tokenProgram),
+      params.user,
+      outTok.mint,
+      outTok.tokenProgram
+    ),
+  ];
   return {
     instructions: [
       ComputeBudgetProgram.setComputeUnitLimit({ units }),
-      ...layoutMigrationPrefix(cfg, pool, params.user, params),
-      buildSwapIx(cfg, pool, params),
+      ...migration,
+      ...outputAta,
+      swapIx,
     ],
     suggestedCuLimit: units,
   };
@@ -375,22 +391,29 @@ export function buildAddLiquidityIx(
       if ((balance > 0n) !== (amounts[i] > 0n)) throw new Error("add_liquidity: token liveness mismatch");
       if (amounts[i] > 0n && net[i] === 0n) throw new Error(`add_liquidity: ceiling at token index ${i} is fully consumed by its transfer fee`);
     });
-    const supply = BigInt(pool.lpTotalSupply.toString());
-    const { lp: lpGross, ratio } = calcJoinRatioAndLp(balances, net, supply);
-    if (lpGross === 0n) {
-      throw new Error("add_liquidity: deposit too small after proportional rounding");
+    // The program prices the join on the PRICED LP supply (mint supply net of
+    // the vested LP burn stream, SDK-MAIN-002), as `quoteAddLiquidity` does.
+    // A manual snapshot with a pending stream and no timestamp cannot be
+    // priced: the supply-dependent checks are skipped and the program decides.
+    const supply = builderPricedSupply(pool);
+    if (supply !== null) {
+      if (supply === 0n) throw new Error("add_liquidity: PoolNotSeeded (the whole LP supply is vested in the burn stream)");
+      const { lp: lpGross, ratio } = calcJoinRatioAndLp(balances, net, supply);
+      if (lpGross === 0n) {
+        throw new Error("add_liquidity: deposit too small after proportional rounding");
+      }
+      const { net: lpOut } = applyDepositFee(lpGross, pool.depositFeeBps ?? 0);
+      if (lpOut === 0n) throw new Error("add_liquidity: DepositFeeConsumesAll");
+      if (lpOut < BigInt(minLp.toString())) throw new Error("add_liquidity: InsufficientLpOut");
+      const credits = balances.map(nav => calcDepositCredit(nav, ratio));
+      credits.forEach((credit, i) => {
+        if (credit > net[i]) throw new Error("add_liquidity: MathOverflow");
+        checkDepositRounding(balances[i], credit, lpGross, supply, i);
+        if (grossOfTransferFee(pool.tokens[i].transferFee, credit) > amounts[i]) throw new Error("add_liquidity: transfer-fee gross-up exceeds ceiling");
+      });
+      assertDepositRoundingLoss(balances, credits, supply, lpGross,
+        params.slippageHundredthsBps ?? cfg.defaults.slippageHundredthsBps);
     }
-    const { net: lpOut } = applyDepositFee(lpGross, pool.depositFeeBps ?? 0);
-    if (lpOut === 0n) throw new Error("add_liquidity: DepositFeeConsumesAll");
-    if (lpOut < BigInt(minLp.toString())) throw new Error("add_liquidity: InsufficientLpOut");
-    const credits = balances.map(nav => calcDepositCredit(nav, ratio));
-    credits.forEach((credit, i) => {
-      if (credit > net[i]) throw new Error("add_liquidity: MathOverflow");
-      checkDepositRounding(balances[i], credit, lpGross, supply, i);
-      if (grossOfTransferFee(pool.tokens[i].transferFee, credit) > amounts[i]) throw new Error("add_liquidity: transfer-fee gross-up exceeds ceiling");
-    });
-    assertDepositRoundingLoss(balances, credits, supply, lpGross,
-      params.slippageHundredthsBps ?? cfg.defaults.slippageHundredthsBps);
   }
 
   const data = Buffer.concat([
@@ -800,17 +823,39 @@ export function buildRemoveLiquidityBypassHooksIx(
   return buildRemoveLiquidityIxInner(cfg, pool, params, true);
 }
 
-/** Match the on-chain payout gate, including the separately rounded surge share and exit fee. */
-function removeLiquidityTransferAmounts(pool: PoolInfo, requested: BN): bigint[] {
-  const supply = pool.lpTotalSupply;
-  if (supply.isZero()) return pool.tokens.map(() => 0n);
-  const floor = new BN(MIN_LP_SUPPLY.toString());
-  const maxBurn = supply.gt(floor) ? supply.sub(floor) : supply;
-  const effectiveBurn = BigInt(BN.min(requested, maxBurn).toString());
-  const total = BigInt(supply.toString());
-  const actual = calcTokensOutGivenLpIn(pool.tokens.map(token => BigInt(token.actualBalance.toString())), effectiveBurn, total);
-  const surge = calcTokensOutGivenLpIn(pool.tokens.map(token => BigInt((token.surgeFeesOwed ?? pool.surgeFeesOwed?.[token.index] ?? new BN(0)).toString())), effectiveBurn, total);
-  return actual.map((amount, i) => splitExitPayout(amount, surge[i], pool.withdrawFeeBps ?? 0).transferAmount);
+/**
+ * Match the on-chain payout gate, including the separately rounded surge
+ * share and exit fee: the same `exitTransferAmounts` as `quoteRemove`, at the
+ * priced LP supply (SDK-MAIN-002). Lenient where the program is the judge:
+ * an over-sized burn is clamped and a refused exit pays zero everywhere.
+ * `null` = the supply cannot be priced from this snapshot (pending LP burn
+ * stream, no `chainTimestamp`).
+ */
+function removeLiquidityTransferAmounts(pool: PoolInfo, requested: BN, pricedSupply?: bigint): bigint[] | null {
+  if (pool.lpTotalSupply.isZero()) return pool.tokens.map(() => 0n);
+  const supply = pricedSupply ?? builderPricedSupply(pool);
+  if (supply === null) return null;
+  const zeros = pool.tokens.map(() => 0n);
+  const req = BigInt(requested.toString());
+  const burn = req > supply ? supply : req;
+  if (burn <= 0n) return zeros;
+  const actual = pool.tokens.map(token => BigInt(token.actualBalance.toString()));
+  const surge = pool.tokens.map(token => BigInt((token.surgeFeesOwed ?? pool.surgeFeesOwed?.[token.index] ?? new BN(0)).toString()));
+  try {
+    return exitTransferAmounts(actual, surge, burn, supply, pool.withdrawFeeBps ?? 0).transferAmounts;
+  } catch (e) {
+    // WithdrawFeeConsumesAll / ExitPaysNothing / InvalidLpAmount: nothing is paid.
+    if (e instanceof MathError) return zeros;
+    throw e;
+  }
+}
+
+/** Slots that can pay on an exit at all (reserves or surge bucket > 0): the conservative set when the payout is unknown. */
+function exitCandidateSlots(pool: PoolInfo): number[] {
+  return pool.tokens.flatMap((token) => {
+    const surge = token.surgeFeesOwed ?? pool.surgeFeesOwed?.[token.index] ?? new BN(0);
+    return token.actualBalance.gt(new BN(0)) || surge.gt(new BN(0)) ? [token.index] : [];
+  });
 }
 
 function buildRemoveLiquidityIxInner(
@@ -820,8 +865,9 @@ function buildRemoveLiquidityIxInner(
   bypass: boolean,
 ): TransactionInstruction {
   const ixName = bypass ? "remove_liquidity_bypass_hooks" : "remove_liquidity";
-  const transferred = removeLiquidityTransferAmounts(pool, params.lpAmount).flatMap((amount, i) => amount > 0n ? [i] : []);
-  assertTokensSupported(pool, transferred, ixName);
+  const amounts = removeLiquidityTransferAmounts(pool, params.lpAmount);
+  // Unknown payout (unpriceable snapshot): the program checks the tokens.
+  if (amounts !== null) assertTokensSupported(pool, amounts.flatMap((amount, i) => amount > 0n ? [i] : []), ixName);
   const userLp = deriveAta(params.user, pool.lpMint, lpProgram(pool));
   const mins = requireExplicitMinimums(params.minimumTokenAmounts, pool.tokenCount, ixName);
 
@@ -880,10 +926,23 @@ export function buildRemoveLiquidityTx(
   // The contract transfers every pool token to the user's ATA. Include
   // idempotent creates so a proportional burn works even when the user never
   // held one of the receive tokens before. Sidelined slots (T10) pay
-  // nothing and are skipped.
+  // nothing and are skipped. When the payout cannot be computed from this
+  // snapshot, every slot that could pay gets one (an extra idempotent create
+  // is harmless; a missing one fails the exit).
   const transferAmounts = removeLiquidityTransferAmounts(pool, params.lpAmount);
+  const paying = new Set(transferAmounts === null
+    ? exitCandidateSlots(pool)
+    : transferAmounts.flatMap((amount, i) => (amount > 0n ? [i] : [])));
+  // A pending LP burn stream keeps vesting between the snapshot and the
+  // execution Clock: the priced supply falls and payouts rise, so a slot that
+  // pays 0 now can pay later. Also cover every slot that pays at the fully
+  // vested (smallest) supply; an extra idempotent create is harmless.
+  const vestedSupply = transferAmounts === null ? null : fullyVestedLpSupplyOf(pool);
+  if (vestedSupply !== null) {
+    removeLiquidityTransferAmounts(pool, params.lpAmount, vestedSupply)?.forEach((amount, i) => { if (amount > 0n) paying.add(i); });
+  }
   for (const t of pool.tokens) {
-    if (transferAmounts[t.index] === 0n) continue;
+    if (!paying.has(t.index)) continue;
     const userAta = deriveAta(params.user, t.mint, t.tokenProgram);
     ixs.push(
       createAssociatedTokenAccountIdempotentInstruction(
@@ -1176,7 +1235,8 @@ export function buildSetHookDisabledIx(cfg: CofferConfig, config: PublicKey, poo
 export function buildRescaleVirtualBalancesIx(cfg: CofferConfig, config: PublicKey, pool: PublicKey, authority: PublicKey, multiplier: BN | bigint | number): TransactionInstruction {
   const m = BN.isBN(multiplier) ? multiplier : new BN(multiplier.toString());
   if (m.isNeg() || m.bitLength() > 64) throw new Error("rescale_virtual_balances: multiplier must be an unsigned 64-bit integer");
-  if (m.ltn(2)) throw new Error("rescale_virtual_balances: multiplier must be ≥ 2 (InvalidVirtualRescale)");
+  // Same 2..=1e12 window as the program (SDC-6), so an out-of-range multiplier is refused here, not on chain.
+  if (!isValidRescaleMultiplier(BigInt(m.toString()))) throw new Error("rescale_virtual_balances: multiplier must be within 2..=1e12 (InvalidVirtualRescale)");
   return buildContractInstruction(cfg, "cofferPool", "rescale_virtual_balances", { multiplier: m }, { config, pool, authority });
 }
 

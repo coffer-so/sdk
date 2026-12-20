@@ -14,9 +14,19 @@ describe("RPC defaults in config", () => {
     expect(cfg.defaults.rpcTimeoutMs).toBe(2_000);
   });
 
-  test("rpcEndpoint override is prepended to the default fallback list", () => {
+  test("rpcEndpoint override is used alone: no public fallbacks behind the caller's back (SDC-2)", () => {
     const cfg = getConfig("mainnet", {
       rpcEndpoint: "https://paid.rpc.example",
+    });
+
+    expect(cfg.defaults.rpcEndpoint).toBe("https://paid.rpc.example");
+    expect(cfg.defaults.rpcEndpoints).toEqual(["https://paid.rpc.example"]);
+  });
+
+  test("appendPublicRpcFallbacks opts in to the default fallback list after rpcEndpoint", () => {
+    const cfg = getConfig("mainnet", {
+      rpcEndpoint: "https://paid.rpc.example",
+      appendPublicRpcFallbacks: true,
     });
 
     expect(cfg.defaults.rpcEndpoint).toBe("https://paid.rpc.example");
