@@ -17,7 +17,14 @@ Breaking changes — check these before upgrading:
   create of the output ATA, right before the swap). Code that indexes the swap by position or relies on the old
   instruction count must adjust, or pass `SwapParams.createOutputAta: false`.
 - BREAKING (default) [SDC-7]: `getConfig("devnet")` now targets the v6.1 devnet programs (`DEVNET_V61_PROGRAMS`,
-  rewards `AWX5…`). The old table stays exported as `DEVNET_V6_LEGACY_PROGRAMS`. The mainnet default is unchanged.
+  rewards `AWX5…`). The old table stays exported as `DEVNET_V6_LEGACY_PROGRAMS`.
+- BREAKING (default): `getConfig("mainnet")` now targets the live v6.1 programs (`coffer_pool` `8iQt…`,
+  `MAINNET_V61_PROGRAMS`), the ones the vendored IDLs name. 2.0.0–2.2.0 selected the separate v6 deployment `6DhW…`,
+  closed on mainnet on 2026-12-01, so `sync()` failed on every live pool with "Pool account has an unexpected owner".
+  The leftover `6DhW…` test pools can only be read, with
+  `getConfig("mainnet", { programs: MAINNET_V6_STANDALONE_PROGRAMS })`. `MAINNET_V51_FACTORY_PROGRAMS` stays as a
+  deprecated alias of `MAINNET_V61_PROGRAMS`, so code that already passes it keeps working. The localnet table is
+  unchanged.
 - BREAKING (behaviour) [SDC-9]: non-idempotent requests (`createPool`, `bindReferral`, `registerPoolAdminCampaign`,
   `createPoolAdminBoost`, `updatePoolAdminBoost`, `stopPoolAdminBoost`, `cancelPoolAdminBoost`, generic `post()`,
   auth refresh) are no longer re-sent after a timeout, transport error or 5xx (still re-sent after 429). Callers that
@@ -55,11 +62,17 @@ Transactions and math:
   failure instead of rejecting.
 - FIX [SDK-MAIN-007]: `getSelloffWindowStatus`, `quoteRescaleVirtualBalances` and `PlannedZapClient.replayAt` return
   `invalid_input` for NaN, fractional or infinite input (`replayAt(-1)` included).
+- FIX: `@types/bn.js` is a dependency, so TypeScript projects compile without installing it (the published `.d.ts` files
+  import `bn.js`).
 - FIX [SDK-MAIN-003]: no Node `crypto` import any more (`atomicDeploy`, `poolIdentity` use `@noble/hashes`), so
   `dist` bundles for the browser; `npm run check:browser` checks it.
 
 Config and RPC:
 
+- NEW exports `MAINNET_V61_PROGRAMS` (the mainnet default, see Breaking changes) and `MAINNET_V6_STANDALONE_PROGRAMS`.
+- FIX: the public mainnet RPC list starts with `api.mainnet-beta.solana.com` instead of `solana.drpc.org`, whose free
+  plan no longer serves Solana. Its HTTP 400 did not trigger failover, so a config without an own RPC could not read
+  anything.
 - CHANGED [SDC-7]: devnet default moved to v6.1, see Breaking changes.
 - FIX [SDC-2]: `RpcClient` no longer sends `params.headers` (e.g. a paid RPC's API key) to the SDK's public
   `DEFAULT_RPC_ENDPOINTS` fallbacks.
@@ -91,7 +104,7 @@ Backend client:
 
 Package and release:
 
-- [SC-NEW-7, INF-9] `publishConfig.provenance`, `repository.url`, `engines.node >= 18`; CI and a provenance release
+- [SC-NEW-7, INF-9] `repository.url`, `engines.node >= 18`; CI and a provenance release
   workflow under `.github/workflows` (publishing needs the repo variable `NPM_RELEASE_ENABLED=true`). Both install
   with `npm ci --ignore-scripts`; the release runs lint/build/tests in a job without an OIDC token and publishes from
   a separate job (`npm publish --provenance --ignore-scripts`).

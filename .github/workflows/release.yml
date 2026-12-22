@@ -3,7 +3,7 @@
 #
 # OWNER-ACTIVATED — does nothing until the owner sets it up:
 #   1. npmjs.com → @coffer_so/sdk → Settings → Trusted Publisher → GitHub
-#      Actions: organization `cubee-ee`, repository `sdk`, workflow
+#      Actions: organization `coffer-so`, repository `sdk`, workflow
 #      `release.yml`, environment `npm-publish`. (Fallback without trusted
 #      publishing: an automation token as the `NPM_TOKEN` secret of the
 #      `npm-publish` environment.)

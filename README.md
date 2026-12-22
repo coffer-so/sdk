@@ -1,45 +1,102 @@
-# @coffer_so/sdk-v6
+# @coffer_so/sdk
 
-Client library for the **v6** Coffer Pool AMM contracts on Solana. Targeted
-at both frontend and backend consumers; no bundler-specific code.
+TypeScript SDK for Coffer pools on Solana: pool state, quotes, transaction
+builders, event decoding and the Coffer backend API client. Targeted at both
+frontend and backend consumers; no bundler-specific code.
 
-Glossary: **LP token** (formerly "BPT") is the pool's liquidity-provider
-mint; **Coffer Pool** / `coffer_pool` (formerly "Cubic Pool" / `cubic_pool`)
-is the AMM program. 0.2.0 renamed the whole TypeScript surface accordingly,
-with no deprecated aliases — see the [changelog](CHANGELOG.md#020--rename-bpt--lp-cubic--coffer-drop-the-extension-policy)
-for the migration table. The on-chain PDA seed bytes (`"cubic_pool"`,
-`"bpt_mint"`) are unchanged; only the constants' names are (`POOL_SEED`,
-`LP_MINT_SEED`).
+**Live on mainnet.** `coffer_pool` v6.1:
+[`8iQtGj9mcUfFUGaiCpPy89swC3s8YTC8FhVZWfgeZhwu`](https://solscan.io/account/8iQtGj9mcUfFUGaiCpPy89swC3s8YTC8FhVZWfgeZhwu)
 
-This is a separate package from [`@coffer_so/sdk`](https://www.npmjs.com/package/@coffer_so/sdk)
-(the 1.x line), which targets the historical v5 ABI.
-Pick by the program version you talk to:
+Integrating swaps (solvers, aggregators, bots)? Start with
+[Swap on mainnet](#swap-on-mainnet).
+
+## Which package
+
+Use `@coffer_so/sdk` 2.3.0 or newer. It is the only maintained package.
 
 | Package | Contracts | Status |
 | --- | --- | --- |
-| `@coffer_so/sdk` 1.x | v5 (`main`, mainnet since 2026-09-07) | stable |
-| `@coffer_so/sdk-v6` 0.x | v6.1 (`../contracts-v6.1`: Token-2022 transfer fees, hooks and memos; planned and rc5 routed single-token deposits; 100 % fee ceilings; v6 rounding) | deployment verification required |
+| **`@coffer_so/sdk` 2.x** | v6.1 | **Live on mainnet. Use this one.** |
+| `@coffer_so/sdk` 1.x | v5 | Legacy. The mainnet program has since been upgraded in place to v6.1 |
+| `@coffer_so/sdk-v6` 0.x | early v6 | Deprecated, replaced by `@coffer_so/sdk` 2.x |
 
-## Contract compatibility
+In 2.0.0–2.2.0, `getConfig("mainnet")` selected a separate deployment (`6DhW…`,
+since closed) instead of the live program, and `sync()` failed on live pools
+with "Pool account has an unexpected owner".
 
-Source: `contracts-v6.1` `v6.1` at `e22707d` (rc7: rc5 plus the pool `vault_bump_cache` account field; rc5 candidate: the LP-transfer-fee ABI plus `swap_route_join_v1`,
-`deposit_single_token_routed` and errors 6116–6119 / STLD 6040; IDL sha256 pins in
-[CONTRACT_COMPATIBILITY.md](docs/CONTRACT_COMPATIBILITY.md)). Vendored IDLs
-contain 120 instructions (57 + 58 + 5) and 87 events (45 + 40 + 2); raw
-builders, generated types and event decoding cover that ABI.
-Program addresses are configuration values; this checkout has no verified owner
-deployment receipt for installed devnet v6.1. Final stable contract integration
-remains a parent gate. [Compatibility](docs/CONTRACT_COMPATIBILITY.md),
-[state fields](docs/STATE_FIELDS.md), [owner devnet tests](docs/OWNER_DEVNET_TESTS.md).
+## Mainnet programs and pools
 
-The package also ships the `coffer_rewards` IDL and builders (boosts, [REWARDS.md](docs/REWARDS.md)) and the Coffer backend API client (`CofferBackendClient`).
+`getConfig("mainnet")` returns the live addresses:
+
+| Program | Address |
+| --- | --- |
+| `coffer_pool` | `8iQtGj9mcUfFUGaiCpPy89swC3s8YTC8FhVZWfgeZhwu` |
+| `single_token_liquidity` | `7BpdUH1tzTSXLuQNo6YpjJ8Eagw8AkrS6cnkxiJdCFS2` |
+| `protocol_admin` | `3jiojHZbjJQ7QLMGSTjFwxVEmx4NtuRy34nLAmsJME81` |
+
+These are also the `address` fields of the IDLs in `src/idl`. Take addresses
+from `getConfig(network).programs`, which is the only source that also covers
+devnet.
+
+A pool belongs to the program that owns its account. The backend API lists
+pools of two programs, and only one of them is live:
+
+| `coffer_pool` | Contracts | API `protocolVersion` | Status |
+| --- | --- | --- | --- |
+| `8iQtGj9mcUfFUGaiCpPy89swC3s8YTC8FhVZWfgeZhwu` | v6.1 | `5` | **Live.** Every tradable pool |
+| `6DhW1Ek5WLJSnFSpBBGYeVRbRiWtCXHbqyGJ6LcVZgH9` | 0.6.0 | `6` | **Closed on 2026-12-01, do not integrate.** A few disabled test pools remain readable; no transaction can run |
+
+`protocolVersion` is a deployment number of the backend, not the contract
+version: `8iQt…` was upgraded in place from v5 to v6.1 and kept its number `5`.
+
+### Find pools
+
+`GET https://api.coffer.so/api/pools?limit=100&offset=0` lists them (at most 100
+per page). Through the SDK:
+
+```ts
+import { CofferBackendClient, getConfig } from "@coffer_so/sdk";
+
+type PoolRow = {
+  poolAddress: string;
+  programId: string;
+  poolEnabled: boolean;
+  swapsEnabled: boolean;
+  tvlUsd: number | null;
+};
+
+export async function tradablePools(): Promise<PoolRow[]> {
+  const program = getConfig("mainnet").programs.cofferPool.toBase58();
+  const backend = new CofferBackendClient({ apiEndpoint: "https://api.coffer.so" });
+  const rows: PoolRow[] = [];
+  for (let offset = 0; ; offset += 100) {
+    const page = await backend.listPoolsRaw(100, offset);
+    if (!page.ok) throw new Error(page.error.humanMessage);
+    rows.push(...(page.data.data as PoolRow[]));
+    if (!page.data.hasMore) break;
+  }
+  return rows.filter((p) => p.programId === program && p.poolEnabled && p.swapsEnabled && (p.tvlUsd ?? 0) > 0);
+}
+```
+
+A listed pool can still be too small for an amount: treat an error from
+`quoteSwap` (for example `no_liquidity`) as "no route here".
+
+`coffer_rewards` (boost payouts) is not deployed on mainnet yet; the SDK ships
+its IDL and builders ([REWARDS.md](docs/REWARDS.md)).
+
+Devnet: `getConfig("devnet")` selects the v6.1 devnet stand.
+
+Contract revisions, IDL hashes and account layouts:
+[CONTRACT_COMPATIBILITY.md](docs/CONTRACT_COMPATIBILITY.md),
+[STATE_FIELDS.md](docs/STATE_FIELDS.md).
 
 ## Install
 
 ```bash
-npm install @coffer_so/sdk-v6
+npm install @coffer_so/sdk @solana/web3.js@1 bn.js @solana/spl-token
 # or
-yarn add @coffer_so/sdk-v6
+yarn add @coffer_so/sdk @solana/web3.js@1 bn.js @solana/spl-token
 ```
 
 Workspace-local development (linking against the in-repo source):
@@ -55,7 +112,7 @@ From sibling packages:
 ```json
 {
   "dependencies": {
-    "@coffer_so/sdk-v6": "file:../sdk"
+    "@coffer_so/sdk": "file:../sdk"
   }
 }
 ```
@@ -63,37 +120,105 @@ From sibling packages:
 ## Quick start
 
 ```ts
-import { getConfig, CofferPoolClient, CofferBackendClient } from "@coffer_so/sdk-v6";
+import { getConfig, CofferPoolClient } from "@coffer_so/sdk";
 import { PublicKey } from "@solana/web3.js";
 
 const config = getConfig("mainnet", {
-  backendEndpoint: "https://api.coffer.so",
-  // Optional: put your paid RPC first; SDK falls back to the defaults below.
-  rpcEndpoints: [
-    process.env.COFFER_RPC_URL!,
-    "https://api.mainnet-beta.solana.com",
-    "https://solana-rpc.publicnode.com",
-    "https://solana.api.pocket.network",
-  ],
+  // Omit rpcEndpoint to use the SDK's public endpoints (rate-limited).
+  rpcEndpoint: process.env.RPC_URL,
   rpcTimeoutMs: 2_000,
   slippageHundredthsBps: 30_000, // 3 %
 });
 
 const pool = new CofferPoolClient({
   config,
-  poolAddress: new PublicKey("..."),
+  poolAddress: new PublicKey("6NjpZAqu5BHnNf9xMKgesVS6WBGE4ZLT8DvrdsGCjLg5"), // SOL / USDC / cbBTC
 });
 
-const res = await pool.sync();
-if (!res.ok) {
+async function main() {
+  const res = await pool.sync();
   // res.error.humanMessage is safe to render to users
-  console.error(res.error.humanMessage);
-  return;
+  if (!res.ok) throw new Error(res.error.humanMessage);
+  for (const token of res.data.tokens) {
+    // token.metadata: ticker / logo; token.actualBalance: a bn.js BN in raw units
+    console.log(token.metadata?.symbol, token.mint.toBase58(), token.actualBalance.toString());
+  }
 }
-const info = res.data;
-// info.tokens[i].metadata contains ticker / logo / decimals
-// info.tokens[i].actualBalance is a bn.js BN in native units
+
+main().catch(console.error);
 ```
+
+## Swap on mainnet
+
+`sync` → `quoteSwap` → `buildSwapTx`. This is the core of
+[`examples/03-quote-swap.ts`](https://github.com/coffer-so/sdk/blob/main/examples/03-quote-swap.ts),
+which runs against a live pool and prints the quote and the built transaction
+without signing or sending anything.
+
+```ts
+import BN from "bn.js";
+import { Connection, PublicKey } from "@solana/web3.js";
+import { CofferPoolClient, compileBuiltTx, getConfig } from "@coffer_so/sdk";
+
+export async function prepareSwap(user: PublicKey) {
+  const config = getConfig("mainnet", { rpcEndpoint: process.env.RPC_URL });
+  const client = new CofferPoolClient({
+    config,
+    poolAddress: new PublicKey("6NjpZAqu5BHnNf9xMKgesVS6WBGE4ZLT8DvrdsGCjLg5"), // SOL / USDC / cbBTC
+  });
+
+  const synced = await client.sync();
+  if (!synced.ok) throw new Error(synced.error.humanMessage);
+  const pool = synced.data;
+  if (pool.hook?.active) throw new Error("Hooked pools need `hookAccounts` (see resolveHookSlice)");
+
+  // Indices follow pool.tokens; look them up by mint.
+  const indexOf = (mint: string) => pool.tokens.findIndex((t) => t.mint.toBase58() === mint);
+  const tokenInIndex = indexOf("So11111111111111111111111111111111111111112");
+  const tokenOutIndex = indexOf("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+  if (tokenInIndex < 0 || tokenOutIndex < 0) throw new Error("The pool does not hold both mints");
+  const amountIn = new BN(10_000_000); // raw units: 0.01 SOL
+
+  const quote = client.quoteSwap(tokenInIndex, tokenOutIndex, amountIn, 5_000); // slippage 0.5 %
+  if (!quote.ok) throw new Error(quote.error.humanMessage);
+  if (quote.data.minAmountOut.isZero()) throw new Error("Amount too small: the swap would pay nothing");
+
+  const params = { user, tokenInIndex, tokenOutIndex, amountIn };
+  const extras = await client.resolveSwapExtraAccounts({ ...params, amountOut: quote.data.amountOut });
+  if (!extras.ok) throw new Error(extras.error.humanMessage);
+  const built = client.buildSwapTx({
+    ...params,
+    minAmountOut: quote.data.minAmountOut,
+    extraAccounts: extras.data,
+  });
+  if (!built.ok) throw new Error(built.error.humanMessage);
+  // built.data.instructions: compose them into your own transaction, or compile a v0 transaction:
+
+  const connection = new Connection(config.defaults.rpcEndpoint, "confirmed");
+  const compiled = await compileBuiltTx(connection, user, built.data, pool);
+  if (!compiled.ok) throw new Error(compiled.error.humanMessage);
+  return { quote: quote.data, tx: compiled.data.tx }; // unsigned
+}
+```
+
+- Show and compare `amountOutReceived`: it is net of the pool fees and the
+  output mint's transfer fee. `minAmountOut` protects the same amount.
+- Reject quotes with a zero `minAmountOut`, as above: such a swap executes, takes
+  the input and pays nothing.
+- `built.data.instructions` is `[set compute-unit limit, create output account, swap]`.
+  A transaction may hold only one compute-unit limit: when you compose several
+  swaps, keep one and drop the others. `buildSwapIx` returns the swap
+  instruction alone; `createOutputAta: false` drops the account creation.
+- Both sides use the **associated token accounts** of `user`. The input account
+  must exist and hold `amountIn`.
+- Native SOL is not wrapped for you. Before the swap, create the wSOL account,
+  transfer lamports to it and call `createSyncNativeInstruction`
+  (`@solana/spl-token`). SOL output arrives as wSOL; close the account to unwrap.
+- Quotes use the synced snapshot. Call `sync()` again before each new quote;
+  without an explicit `minAmountOut`, `buildSwapTx` refuses state older than 30 s.
+- The default RPC endpoints are public and rate-limited. Set your own for
+  anything beyond a trial. `compileBuiltTx` uses the `Connection` you pass and
+  has no failover.
 
 ## Architecture
 
@@ -117,14 +242,28 @@ If one endpoint times out or returns a transient provider error, the SDK tries
 the next endpoint instead of waiting on the same RPC; after `primaryRetryMs`
 (30 s) on a fallback it tries the first endpoint again. Mainnet defaults are
 no-key public endpoints; production frontends should prepend their paid RPC via
-`getConfig("mainnet", { rpcEndpoints: [...] })`. A single
-`getConfig("mainnet", { rpcEndpoint })` is used alone; add
-`appendPublicRpcFallbacks: true` to fall back to the public defaults.
+`getConfig("mainnet", { rpcEndpoints: [...] })`.
+A single `rpcEndpoint` is used alone; add `appendPublicRpcFallbacks: true` to
+fall back to the public ones.
 `RpcClient` `headers` are never sent to those public defaults.
+
+Planned-zap reads use the current endpoint without failover: call `pool.sync()`
+first, or pass your own `rpcEndpoint` (browsers get 403 from
+`api.mainnet-beta.solana.com`).
 
 Client sync and quote methods return `SdkResult<T>`: `{ ok: true, data }` or
 `{ ok: false, error: { code, humanMessage, cause? } }`. Pure math, parsers and
 low-level instruction builders throw on invalid input.
+
+## Names
+
+**LP token** (formerly "BPT") is the pool's liquidity-provider mint;
+**Coffer Pool** / `coffer_pool` (formerly "Cubic Pool" / `cubic_pool`) is the
+AMM program. 0.2.0 renamed the whole TypeScript surface accordingly, with no
+deprecated aliases: see the [changelog](CHANGELOG.md#020--rename-bpt--lp-cubic--coffer-drop-the-extension-policy)
+for the migration table. The on-chain PDA seed bytes (`"cubic_pool"`,
+`"bpt_mint"`) are unchanged; only the constants' names are (`POOL_SEED`,
+`LP_MINT_SEED`).
 
 ## What lives in the SDK vs the frontend
 
@@ -156,7 +295,7 @@ Builders return instructions. Call `compileBuiltTx` to fetch the pool's ALT and
 compile a v0 transaction. The wallet supplies signatures and the caller sends it.
 
 ```ts
-import { compileBuiltTx } from "@coffer_so/sdk-v6";
+import { compileBuiltTx } from "@coffer_so/sdk";
 
 const built = client.buildRemoveLiquidityTx({ user, lpAmount, minimumTokenAmounts });
 if (!built.ok) throw new Error(built.error.humanMessage);
@@ -168,7 +307,7 @@ if (!compiled.ok) throw new Error(compiled.error.humanMessage);
 ### Provisioning an ALT for a new pool
 
 ```ts
-import { buildInitializePoolAltTx } from "@coffer_so/sdk-v6";
+import { buildInitializePoolAltTx } from "@coffer_so/sdk";
 
 const recentSlot = new BN(await connection.getSlot("finalized"));
 const { instructions, lookupTable } = buildInitializePoolAltTx(config, {
@@ -231,15 +370,16 @@ and must not be interpreted.
 
 ## Examples
 
-See `examples/*.ts`:
+See [`examples/`](https://github.com/coffer-so/sdk/tree/main/examples) (in the repository, not in the npm package).
+All of them read mainnet and send nothing:
 
 - `01-init-sdk.ts` — initialisation patterns
 - `02-fetch-pool.ts` — parse pool state
-- `03-quote-swap.ts` — swap quote with slippage
+- `03-quote-swap.ts` — swap on a live mainnet pool: sync, quote, build, optional simulation
 - `06-single-token-deposit.ts` — planned single-token deposit: snapshot, plan, tail, packet budget
 - `08-backend-stats.ts` — statistics via CofferBackendClient
 
-Run: `npx ts-node examples/<name>.ts`.
+Run from a clone after `npm install`: `npx ts-node examples/<name>.ts`. `RPC_URL` sets your RPC.
 
 ## Error handling pattern
 
@@ -297,7 +437,7 @@ original 401 is returned. The per-attempt timeout does not abort the underlying
 | `PlannedZapClient` | `quote`, `replayAt`, `ensureUserTokenAccountIxs`, `resolveExtraAccounts`, `buildIx`, `buildTx`, `walletLookupAddresses`, `prepareWalletLookupTable`, `waitForWalletLookupTable`, `poolLookupTable`, `compileTransaction`; see [PLANNED_ZAP.md](docs/PLANNED_ZAP.md) |
 | `PoolFactoryClient` | `buildDeployPoolTx`, `buildInitializeConfigTx`, `initializePoolIx` |
 | `AdminClient` | Treasury initialization/rotation, supervisor, fee collection/withdrawals, pool configuration/activation/ALT, STLD helper SOL / token-account recovery, program upgrades/authority transfer/freeze/close; all 58 protocol-admin instructions |
-| Generic ABI | `buildContractInstruction` for all 120 instructions; `decodeContractAccount` for all declared accounts; `decodeContractEvent`/`parseContractEvents` for all 87 events; `parseTransactionEvents` with invoke-stack attribution ([EVENTS.md](docs/EVENTS.md)) |
+| Generic ABI | `buildContractInstruction` for all 133 instructions; `decodeContractAccount` for all declared accounts; `decodeContractEvent`/`parseContractEvents` for all 89 events; `parseTransactionEvents` with invoke-stack attribution ([EVENTS.md](docs/EVENTS.md)) |
 | Raw builders | `build*Ix`/`build*Tx` for swaps, liquidity, pool/config/ALT initialization, fee/sell-off/range management and pool-admin rotation; `buildPlannedZapIx`, `stateCommitment`, `compilePlannedZapTransaction`; `resolveTransferExtraAccounts` |
 | RPC/HTTP | `RpcClient`, `CofferBackendClient`; see [backend version scope](docs/BACKEND_COMPATIBILITY.md) |
 | Pool campaigns | Pool Cup: pools compete for votes — `getPoolCampaigns`, `getPoolCampaignInfo`, `getPoolCampaignLeaderboard` (public), `getMyPoolCampaign` (JWT); see [pool campaigns guide](docs/POOL_CAMPAIGNS.md) |
@@ -320,7 +460,7 @@ submit an initialization through the supplied Anchor provider.
 ```ts
 // All amounts are BN in raw mint units; vector order is the pool token order.
 const swap = pool.quoteSwap(inIndex, outIndex, amountIn, slippageHbps, nowSeconds);
-const seed = pool.quoteSeedDeposit(user, tokenAmounts, slippageHbps);
+const seed = pool.quoteSeedDeposit(user, tokenAmounts, lpAmount); // exact LP supply the creator mints, no slippage
 const join = pool.quoteAddLiquidity(tokenAmounts, slippageHbps);
 const exit = pool.quoteRemove(lpIn);
 const zap = await pool.plannedZap.quote(inIndex, amountIn, { slippageHundredthsBps, validForSlots, nowSeconds });

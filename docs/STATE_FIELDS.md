@@ -1,6 +1,6 @@
 # Exact decoded state mapping
 
-Target: `@coffer_so/sdk-v6` 0.3.0; contract source `contracts` v6.1 (rc2 source: L0/T1/T2/T3/T5/T6/T7/T8/T9/T10/T11/T12/T14/T15/T22 plus audit fixes).
+Target: `@coffer_so/sdk` 2.x (first written for `@coffer_so/sdk-v6` 0.3.0); contract source `contracts` v6.1 (rc2 source: L0/T1/T2/T3/T5/T6/T7/T8/T9/T10/T11/T12/T14/T15/T22 plus audit fixes).
 v6 added the `"V5M1"` migration marker in `CofferPool.reserved[0..4]` (`v5Migrated`); v6.1 (L0) grows
 `CofferPool` 1683 → **2304 bytes** by APPENDING a block after the frozen legacy `reserved[16]` — every
 pre-existing offset is unchanged — and `Treasury` 818 → **1624 bytes** (T3). The 1683-byte account is

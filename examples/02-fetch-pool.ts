@@ -1,12 +1,14 @@
 /**
- * Example 02 — Fetch + parse pool state from chain.
+ * Example 02 — Fetch + parse pool state from chain (mainnet).
+ *
+ * Run: `npx ts-node examples/02-fetch-pool.ts` (optional env: RPC_URL, POOL_ADDRESS)
  */
 import { CofferPoolClient, getConfig } from "../src";
 import { PublicKey } from "@solana/web3.js";
 
 async function main() {
-  const cfg = getConfig("devnet");
-  const addr = new PublicKey(process.env.POOL_ADDRESS ?? "11111111111111111111111111111111");
+  const cfg = getConfig("mainnet", { rpcEndpoint: process.env.RPC_URL });
+  const addr = new PublicKey(process.env.POOL_ADDRESS ?? "6NjpZAqu5BHnNf9xMKgesVS6WBGE4ZLT8DvrdsGCjLg5");
   const pool = new CofferPoolClient({
     config: cfg,
     poolAddress: addr,
@@ -25,7 +27,7 @@ async function main() {
         `w=${(t.weightBps / 100).toFixed(2)}% ` +
         `actBal=${t.actualBalance.toString()} ` +
         `virtBal=${t.virtualBalance.toString()} ` +
-        `conc=${t.concentration.toFixed(4)}`
+        `conc=${t.concentrationFactor.toFixed(4)}`
     );
   }
   console.log(

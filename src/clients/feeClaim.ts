@@ -3,7 +3,7 @@
  * `contracts/scripts/cli/claim-revenue-plan.ts` onto `PoolInfo`.
  *
  * Two `collect_protocol_fees` wire layouts exist ({@link ClaimAbi}):
- *   * `v5`  — production v5.1 program: `[vault_i, recipient_i, token_program_i] × n`,
+ *   * `v5`  — pre-v6.1 program (not on mainnet any more): `[vault_i, recipient_i, token_program_i] × n`,
  *             EXACTLY 3n accounts, plain `transfer`, no tail.
  *   * `v61` — `coffer_pool::collect_protocol_fees`: `[vault_i, recipient_i,
  *             mint_i, token_program_i] × n` (≥ 4n) + optional transfer-hook /

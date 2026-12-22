@@ -44,8 +44,8 @@ and errors 6116 `ExitPaysNothing`, 6117 `RouteAllocationsLength`, 6118 `RouteNoL
 (`f782dde3cee774af`) and error 6040 `RoutedReturnDataInvalid`; protocol_admin is unchanged. No event,
 account layout or existing discriminator changed. The contracts' `idl/abi-pins.json` committed at `b9fc7e9` pins
 only 6116 of these; the uncommitted refresh in that working tree adds both instructions, 6117–6119 and STLD 6040 with
-the same values the SDK pins itself (`tx-builders.ts` `PINNED`, `ROUTED_ZAP_DISCRIMINATOR_HEX`). No rc5 program is
-verified as deployed anywhere.
+the same values the SDK pins itself (`tx-builders.ts` `PINNED`, `ROUTED_ZAP_DISCRIMINATOR_HEX`). Both
+routed instructions are live on mainnet (checked by simulation on 2026-12-22).
 
 120 instructions / 87 events. `npm run abi:check` compares `../contracts-v6.1/target/idl`
 with the vendored IDLs, ignoring addresses. Repeated command-line path options
@@ -54,10 +54,13 @@ support. The never-deployed "N10 batch" route (`batch_single_token_planned_v1`,
 `deposit_single_token_batch_planned_v1`, `BatchFinancialReceiptV1` /
 `BatchSingleTokenDepositV1`) was dropped from the contracts and from this SDK.
 
-Program IDs and Treasury/config addresses in `config/networks.ts` are configured
-historical values, not deployment receipts. This work verifies no installed devnet
-or mainnet v6.1 program. Select owner-verified program IDs, Treasury and config
-through configuration overrides only after checking deployment receipts and source pins.
+Mainnet runs v6.1 at the original factory addresses (`MAINNET_V61_PROGRAMS`, the
+`getConfig("mainnet")` default since 2.3.0; they equal the vendored IDLs' `address`
+fields). On 2026-12-22 `8iQt…` owned 36 pool accounts of 2304 bytes (v6.1), none of
+1683 bytes, and 16 old accounts of 1154 bytes that were never migrated; a swap built by this SDK simulated successfully on a live pool. The binary
+itself was not compared with a source build here. The separate v6 deployment `6DhW…`
+(contracts 0.6.0, `MAINNET_V6_STANDALONE_PROGRAMS`) was closed on 2026-12-01: its
+1683-byte test pools can be read, but no transaction can run on them.
 No requirement to create new program IDs is inferred from an ABI rename.
 
 ## What changed on-chain (v6.1) and how the SDK follows
@@ -96,12 +99,11 @@ provides autocomplete and compile-time types. All fields are also validated at
 runtime. Pass explicit remaining-account metas where the instruction needs them.
 
 ```ts
-import { buildContractInstruction } from "@coffer_so/sdk-v6";
-import { SystemProgram } from "@solana/web3.js";
+import { buildContractInstruction } from "@coffer_so/sdk";
 
 const ix = buildContractInstruction(config, "protocolAdmin", "set_supervisor",
   { new_supervisor: supervisor },
-  { treasury, admin, system_program: SystemProgram.programId });
+  { treasury, admin });
 ```
 
 `AdminClient` provides convenient Treasury-governance methods; the exported
@@ -317,7 +319,7 @@ The fresh source-generated canonical IDLs retain the v5.1 factory program IDs.
 They do not select a network. Explicitly configure the owner-devnet candidate:
 
 ```ts
-import { getConfig, DEVNET_V61_CANDIDATE_PROGRAMS } from "@coffer_so/sdk-v6";
+import { getConfig, DEVNET_V61_CANDIDATE_PROGRAMS } from "@coffer_so/sdk";
 const config = getConfig("devnet", { programs: DEVNET_V61_CANDIDATE_PROGRAMS });
 ```
 

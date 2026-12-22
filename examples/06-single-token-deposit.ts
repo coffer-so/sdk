@@ -1,7 +1,7 @@
 /**
  * v6 planned single-token deposit: snapshot → local plan → instruction.
  *
- * Run: npx ts-node examples/06-single-token-deposit.ts <pool> <tokenInIndex> <amountInRaw> [rpc]
+ * Run: npx ts-node examples/06-single-token-deposit.ts [pool] [tokenInIndex] [amountInRaw] [rpc]
  * Nothing is signed or sent; the script prints the plan, the quote and the
  * compiled wire size.
  */
@@ -9,8 +9,12 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import { CofferPoolClient, getConfig } from "../src";
 
 async function main() {
-  const [poolArg, indexArg, amountArg, rpc] = process.argv.slice(2);
-  if (!poolArg || !indexArg || !amountArg) throw new Error("usage: <pool> <tokenInIndex> <amountInRaw> [rpc]");
+  const [
+    poolArg = "6NjpZAqu5BHnNf9xMKgesVS6WBGE4ZLT8DvrdsGCjLg5", // SOL / USDC / cbBTC
+    indexArg = "0",
+    amountArg = "10000000", // 0.01 SOL
+    rpc = process.env.RPC_URL,
+  ] = process.argv.slice(2);
   const config = getConfig("mainnet", rpc ? { rpcEndpoints: [rpc] } : {});
   const pool = new CofferPoolClient({ config, poolAddress: new PublicKey(poolArg) });
   const user = Keypair.generate().publicKey; // stand-in wallet

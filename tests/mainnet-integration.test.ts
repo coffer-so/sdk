@@ -26,6 +26,7 @@
 import { Connection, PublicKey, SystemProgram } from "@solana/web3.js";
 import BN from "bn.js";
 import { getConfig } from "../src/config";
+import { MAINNET_V6_STANDALONE_PROGRAMS } from "../src/config/networks";
 import { CofferPoolClient } from "../src/clients/CofferPoolClient";
 import { RpcClient } from "../src/clients/RpcClient";
 import { deriveLpMint } from "../src/utils/pda";
@@ -49,10 +50,32 @@ function isSystemTransfer(programId: PublicKey, data: Buffer): boolean {
 const skipMainnet = process.env.SKIP_MAINNET_TESTS === "1";
 const describeOnline = skipMainnet ? describe.skip : describe;
 
-describeOnline("mainnet integration: sdk-v6 against v6 pool HGbQ…THA3", () => {
+describeOnline("mainnet integration: default config against a live v6.1 pool", () => {
+  test("getConfig(\"mainnet\") syncs, quotes and builds a swap", async () => {
+    const config = getConfig("mainnet", { rpcEndpoint: RPC });
+    // SOL / USDC / cbBTC
+    const client = new CofferPoolClient({ config, poolAddress: new PublicKey("6NjpZAqu5BHnNf9xMKgesVS6WBGE4ZLT8DvrdsGCjLg5") });
+    const synced = await client.sync();
+    if (!synced.ok) throw new Error(`sync failed: ${synced.error.code} ${synced.error.humanMessage}`);
+    expect(synced.data.dataLen).toBe(POOL_LEN);
+    expect(synced.data.needsLayoutMigration).toBe(false);
+
+    const params = { user: PublicKey.unique(), tokenInIndex: 0, tokenOutIndex: 1, amountIn: new BN(1_000_000) };
+    const quote = client.quoteSwap(params.tokenInIndex, params.tokenOutIndex, params.amountIn, 5_000);
+    if (!quote.ok) throw new Error(quote.error.humanMessage);
+    expect(quote.data.minAmountOut.gtn(0)).toBe(true);
+    const built = client.buildSwapTx({ ...params, minAmountOut: quote.data.minAmountOut });
+    if (!built.ok) throw new Error(built.error.humanMessage);
+    const swap = built.data.instructions.at(-1)!;
+    expect(swap.programId.toBase58()).toBe("8iQtGj9mcUfFUGaiCpPy89swC3s8YTC8FhVZWfgeZhwu");
+    expect([...swap.data.subarray(0, 8)]).toEqual(cofferPoolIdl.instructions.find((ix) => ix.name === "swap")!.discriminator);
+  }, 30_000);
+});
+
+describeOnline("mainnet integration: standalone v6 deployment, pool HGbQ…THA3", () => {
   jest.setTimeout(30_000);
 
-  const cfg = getConfig("mainnet", { rpcEndpoint: RPC });
+  const cfg = getConfig("mainnet", { rpcEndpoint: RPC, programs: MAINNET_V6_STANDALONE_PROGRAMS });
   const rpc = new RpcClient({ endpoint: RPC, commitment: "confirmed" });
   const client = new CofferPoolClient({
     config: cfg,
@@ -66,12 +89,12 @@ describeOnline("mainnet integration: sdk-v6 against v6 pool HGbQ…THA3", () => 
     const pool = await conn.getAccountInfo(new PublicKey(POOL_ADDRESS));
     expect(pool).not.toBeNull();
     expect(pool!.owner.toBase58()).toBe(MAINNET_PROGRAM);
-    // 1683 until the v6.1 upgrade + `migrate_pool_layout_v61`, 2304 (POOL_LEN) afterwards.
+    // The standalone deployment keeps the 1683-byte layout; 2304 (POOL_LEN) only if it is ever upgraded.
     expect(isDecodablePoolLen(pool!.data.length)).toBe(true);
     expect(pool!.data.length === POOL_LEN || pool!.data.length === 1683).toBe(true);
   });
 
-  test("network config exposes the mainnet coffer_pool program ID", () => {
+  test("the standalone table names the 6DhW… coffer_pool", () => {
     expect(cfg.programs.cofferPool.toBase58()).toBe(MAINNET_PROGRAM);
   });
 
